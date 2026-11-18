@@ -251,8 +251,12 @@ internal fun createFacePreviewFrameProcessor(
   return when (source) {
     FacePreviewFrameSource.Preview -> FrameProcessor.Preview(onFrame)
     is FacePreviewFrameSource.PreviewSampled -> {
-      // 保持采样模式，用最大间隔暂停截图，以保留当前相机会话。
-      val intervalMillis = if (state.isStable.value || state.failure.value != null) Long.MAX_VALUE else source.intervalMillis
+      // 保持采样模式暂停截图以保留相机会话，避免 Long.MAX_VALUE 在 Handler.postDelayed 中相加溢出
+      val intervalMillis = if (state.isStable.value || state.failure.value != null) {
+        PAUSED_SAMPLE_INTERVAL_MILLIS
+      } else {
+        source.intervalMillis
+      }
       FrameProcessor.PreviewSampled(intervalMillis, onFrame)
     }
   }
@@ -303,4 +307,5 @@ internal fun handlePreviewSizeChanged(
   state.resetTracking()
 }
 
+internal const val PAUSED_SAMPLE_INTERVAL_MILLIS = Int.MAX_VALUE.toLong()
 private const val DefaultFaceImageExpansionRatio = 0.5f
