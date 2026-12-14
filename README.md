@@ -10,3 +10,7 @@ implementation("io.github.zj565061763.android:compose-face-preview:$version")
 // JitPack
 implementation("com.github.zj565061763:compose-face-preview:$version")
 ```
+
+# Changelog
+
+版本更新记录：[CHANGELOG.md](CHANGELOG.md)
