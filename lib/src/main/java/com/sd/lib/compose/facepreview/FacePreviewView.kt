@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference
  * - 按检测结果顺序选取第一个完全位于预览区域内的人脸并更新 [FacePreviewState.faceRect]，无符合条件的人脸时置空。
  * - 人脸首次达到稳定条件时暂停后续分析，并在主线程通过 [onStableFrame] 交付 [FacePreviewFrame]；调用 [FacePreviewState.resetStability] 可继续识别。
  * - [mirrorMode] 控制预览画面与人脸框坐标的镜像，[isStableFrameMirrored] 单独控制稳定帧图片是否镜像。
+ * - [displayRotation] 为 `null` 时跟随当前显示器方向，也可传入 `Surface.ROTATION_*` 覆盖系统方向。
  * - [faceImageExpansionRatio] 控制 [FacePreviewFrame.faceImage] 相对检测框的宽高扩张比例，必须为有限非负数。
  * - 人脸分析异常会记录到 [FacePreviewState.failure] 并回调 [onError]，可通过更换 [faceDetector]、调用 [FacePreviewState.retry] 或 [FacePreviewState.resetStability] 恢复；相机异常也会回调 [onError]，可通过 [CameraPreviewState.retry] 恢复。
  */
@@ -46,8 +47,9 @@ fun FacePreviewView(
   cameraState: CameraPreviewState = rememberCameraPreviewState(),
   devicesState: CameraDevicesState = rememberCameraDevicesState(),
   cameraId: String? = null,
-  mirrorMode: CameraMirrorMode = CameraMirrorMode.AUTO,
+  mirrorMode: CameraMirrorMode = CameraMirrorMode.Auto,
   contentScale: ContentScale = ContentScale.Crop,
+  displayRotation: Int? = null,
   frameSource: FacePreviewFrameSource = FacePreviewFrameSource.Preview,
   isStableFrameMirrored: Boolean = false,
   faceImageExpansionRatio: Float = DEFAULT_FACE_IMAGE_EXPANSION_RATIO,
@@ -103,6 +105,7 @@ fun FacePreviewView(
     cameraId,
     mirrorMode,
     contentScale,
+    displayRotation,
     usesSampledFrames,
     isStableFrameMirrored,
     faceImageExpansionRatio,
@@ -188,6 +191,7 @@ fun FacePreviewView(
       cameraId = cameraId,
       mirrorMode = mirrorMode,
       contentScale = contentScale,
+      displayRotation = displayRotation,
       onError = { error -> errorCallback(error) },
       frameProcessor = frameProcessor,
     )

@@ -172,7 +172,7 @@ private fun CameraContent(
     }
 
     selectedCamera?.also { camera ->
-      Text(text = "cameraId=${camera.cameraId}, lens=${camera.lens ?: "UNKNOWN"}")
+      Text(text = "cameraId=${camera.cameraId}, lens=${camera.lens ?: "Unknown"}")
     }
 
     Button(
