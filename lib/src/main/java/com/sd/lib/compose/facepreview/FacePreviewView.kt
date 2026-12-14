@@ -3,6 +3,7 @@ package com.sd.lib.compose.facepreview
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,7 +56,12 @@ fun FacePreviewView(
   faceImageExpansionRatio: Float = DEFAULT_FACE_IMAGE_EXPANSION_RATIO,
   onError: (Throwable) -> Unit = {},
   onStableFrame: (FacePreviewFrame) -> Unit,
-  overlay: @Composable () -> Unit = { FacePreviewRectView(rect = state.faceRect.value) },
+  overlay: @Composable BoxScope.() -> Unit = {
+    FacePreviewRectView(
+      modifier = Modifier.matchParentSize(),
+      rect = state.faceRect.value,
+    )
+  },
 ) {
   requireValidFaceImageExpansionRatio(faceImageExpansionRatio)
 
@@ -183,9 +189,9 @@ fun FacePreviewView(
     modifier = modifier
       .clipToBounds()
       .onSizeChanged(previewSizeChangedCallback),
-    propagateMinConstraints = true,
   ) {
     CameraPreview(
+      modifier = Modifier.matchParentSize(),
       state = cameraState,
       devicesState = devicesState,
       cameraId = cameraId,
