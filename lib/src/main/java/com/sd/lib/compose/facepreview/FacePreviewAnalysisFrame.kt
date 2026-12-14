@@ -4,22 +4,21 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import com.sd.lib.compose.camera.CameraFrame
 
-/**
- * 传给 [FacePreviewStability.onFrame] 的分析帧。
- *
- * [cameraFrame] 是当前选择的相机帧，只能在 `onFrame` 回调执行期间读取；调用方不得保存、关闭或回收它。
- * 需要异步处理时，应在回调内复制所需数据。
- * [rotationDegrees] 表示将相机帧顺时针旋转多少度后可以正立显示；预览采样帧已经正立，因此该值为 `0`。
- * [imageFaceRect] 使用相机帧的像素坐标，[faceRect] 使用 Compose 预览布局坐标；
- * 没有完全位于预览区域内的人脸时两个矩形均为 [Rect.Zero]。
- */
+/** 传给 [FacePreviewStability.onFrame] 的单帧分析数据 */
 interface FacePreviewAnalysisFrame {
+  /** 当前相机帧，仅可在 `onFrame` 回调期间读取，调用方不得保存、关闭或回收 */
   val cameraFrame: CameraFrame
+
+  /** 相机帧顺时针旋转到正立显示所需的角度，预览采样帧固定为 `0` */
   val rotationDegrees: Int
+
+  /** 相机帧像素坐标系下的人脸框，无完全位于预览区域内的人脸时为 [Rect.Zero] */
   val imageFaceRect: Rect
+
+  /** 预览布局像素坐标系下的人脸框，无完全位于预览区域内的人脸时为 [Rect.Zero] */
   val faceRect: Rect
 
-  /** 当前分析帧对应的预览布局尺寸，单位为像素。 */
+  /** 预览布局像素尺寸 */
   val previewSize: Size
 }
 

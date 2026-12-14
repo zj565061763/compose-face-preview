@@ -160,28 +160,27 @@ class FacePreviewBitmapTest {
   }
 
   @Test
-  fun createWithFailureCleanup_creationFails_recyclesFacePreviewBitmaps() {
-    val image = bitmap(width = 2, colors = intArrayOf(Color.RED, Color.BLUE))
-    val faceImage = bitmap(width = 1, colors = intArrayOf(Color.GREEN))
-    val expected = OutOfMemoryError("expected")
+  fun createFacePreviewFrame_ownedSourceIdentity_transfersWholeImageAndCopiesOverlappingFaceImage() {
+    val source = bitmap(width = 2, colors = intArrayOf(Color.RED, Color.BLUE))
 
-    val actual = try {
-      createWithFailureCleanup<Unit>(
-        cleanup = { recycleFacePreviewBitmaps(image, faceImage) },
-        create = { throw expected },
-      )
-      null
-    } catch (error: Throwable) {
-      error
-    }
+    val frame = source.createFacePreviewFrame(
+      faceRect = RectF(0f, 0f, 2f, 1f),
+      previewMatrix = Matrix(),
+      isMirrored = false,
+      faceImageExpansionRatio = 0f,
+      ownsSourceBitmap = true,
+    )
 
+    checkNotNull(frame)
     try {
-      assertThat(actual).isSameInstanceAs(expected)
-      assertThat(image.isRecycled).isTrue()
-      assertThat(faceImage.isRecycled).isTrue()
+      assertThat(frame.image).isSameInstanceAs(source)
+      assertThat(frame.faceImage).isNotSameInstanceAs(source)
+      frame.image.recycle()
+      assertThat(frame.faceImage.isRecycled).isFalse()
+      assertThat(frame.faceImage.pixels()).asList().containsExactly(Color.RED, Color.BLUE).inOrder()
     } finally {
-      if (!image.isRecycled) image.recycle()
-      if (!faceImage.isRecycled) faceImage.recycle()
+      frame.recycle()
+      if (!source.isRecycled) source.recycle()
     }
   }
 
@@ -388,15 +387,15 @@ class FacePreviewBitmapTest {
       source.recycle()
     }
   }
+}
 
-  private fun bitmap(width: Int, colors: IntArray): Bitmap {
-    require(colors.size % width == 0)
-    return Bitmap.createBitmap(colors, width, colors.size / width, Bitmap.Config.ARGB_8888)
-  }
+private fun bitmap(width: Int, colors: IntArray): Bitmap {
+  require(colors.size % width == 0)
+  return Bitmap.createBitmap(colors, width, colors.size / width, Bitmap.Config.ARGB_8888)
+}
 
-  private fun Bitmap.pixels(): IntArray {
-    return IntArray(width * height).also { pixels ->
-      getPixels(pixels, 0, width, 0, 0, width, height)
-    }
+private fun Bitmap.pixels(): IntArray {
+  return IntArray(width * height).also { pixels ->
+    getPixels(pixels, 0, width, 0, 0, width, height)
   }
 }

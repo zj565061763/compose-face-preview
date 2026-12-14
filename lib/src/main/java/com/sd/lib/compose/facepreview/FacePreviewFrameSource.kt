@@ -1,12 +1,13 @@
 package com.sd.lib.compose.facepreview
 
-/** 控制 [FacePreviewView] 使用原始预览帧还是预览区域截图 */
+/** 控制 [FacePreviewView] 的分析帧来源 */
 sealed interface FacePreviewFrameSource {
-  /** 使用原始 NV21 预览帧 */
+  /** 使用相机原始 NV21 预览帧 */
   data object Preview : FacePreviewFrameSource
 
-  /** 按指定间隔使用预览区域截图，间隔必须大于零。 */
+  /** 按固定时间间隔截取预览画面进行分析 */
   data class PreviewSampled(
+    /** 采样间隔（毫秒），必须大于 `0` */
     val intervalMillis: Long,
   ) : FacePreviewFrameSource {
     init {

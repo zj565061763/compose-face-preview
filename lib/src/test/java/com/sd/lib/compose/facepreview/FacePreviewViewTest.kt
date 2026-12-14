@@ -1,25 +1,20 @@
 package com.sd.lib.compose.facepreview
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.IntSize
 import com.google.common.truth.Truth.assertThat
 import com.sd.lib.compose.camera.FrameProcessor
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import java.util.concurrent.Executor
 
 @RunWith(JUnit4::class)
 class FacePreviewViewTest {
   @Test
   fun createFacePreviewFrameProcessor_pausedIntervalDoesNotOverflowUptimeMillis() {
-    val state = FacePreviewState(
-      stability = object : FacePreviewStability {
-        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean {
-          return true
-        }
-
-        override fun reset() {}
-      },
-    )
+    val state = stateWithResult(true)
     val source = FacePreviewFrameSource.PreviewSampled(intervalMillis = 200L)
 
     val activeProcessor = createFacePreviewFrameProcessor(source, state) {} as FrameProcessor.PreviewSampled
@@ -47,79 +42,90 @@ class FacePreviewViewTest {
   }
 
   @Test
-  fun recoverableAnalysisFailure_exceptionOrOutOfMemory_returnsTrue() {
-    assertThat(IllegalStateException().isRecoverableFaceAnalysisFailure()).isTrue()
-    assertThat(OutOfMemoryError().isRecoverableFaceAnalysisFailure()).isTrue()
-  }
-
-  @Test
-  fun recoverableAnalysisFailure_otherError_returnsFalse() {
-    assertThat(AssertionError().isRecoverableFaceAnalysisFailure()).isFalse()
-    assertThat(LinkageError().isRecoverableFaceAnalysisFailure()).isFalse()
-  }
-
-  @Test
-  fun requireStableFacePreviewFrame_nullThrowsRecoverableFailure() {
-    val actual = try {
-      requireStableFacePreviewFrame(null)
-      null
-    } catch (error: Throwable) {
-      error
-    }
-
-    assertThat(actual).isInstanceOf(IllegalStateException::class.java)
-    assertThat(actual?.message).isEqualTo("Failed to convert the stable camera frame to FacePreviewFrame.")
-    assertThat(checkNotNull(actual).isRecoverableFaceAnalysisFailure()).isTrue()
-  }
-
-  @Test
-  fun createWithFailureCleanup_successDoesNotRunCleanup() {
-    var cleanupCount = 0
-
-    val result = createWithFailureCleanup(
-      cleanup = { cleanupCount++ },
-      create = { "result" },
+  fun handlePreviewSizeChanged_sameSizeKeepsPendingFrameAndGeneration() {
+    val queuedTasks = mutableListOf<Runnable>()
+    val dispatcher = ConflatedExecutorDispatcher<AnalyzedFaceFrame>(
+      executor = Executor(queuedTasks::add),
+      onDispose = AnalyzedFaceFrame::recycle,
     )
+    val state = stateWithResult(false)
+    handlePreviewSizeChanged(state, dispatcher, IntSize(100, 100))
+    val generation = state.currentAnalysisGeneration
+    var delivered = false
+    dispatcher.submit(
+      value = analyzedFrame(generation),
+      isCurrent = { state.isAnalysisGenerationCurrent(generation) },
+    ) {
+      delivered = true
+    }
 
-    assertThat(result).isEqualTo("result")
-    assertThat(cleanupCount).isEqualTo(0)
+    handlePreviewSizeChanged(state, dispatcher, IntSize(100, 100))
+    queuedTasks.single().run()
+
+    assertThat(state.isAnalysisGenerationCurrent(generation)).isTrue()
+    assertThat(delivered).isTrue()
   }
 
   @Test
-  fun createWithFailureCleanup_creationFailsRunsCleanupAndPreservesFailure() {
-    val expected = OutOfMemoryError("expected")
-    var cleanupCount = 0
-
-    val actual = try {
-      createWithFailureCleanup<Unit>(
-        cleanup = { cleanupCount++ },
-        create = { throw expected },
-      )
-      null
-    } catch (error: Throwable) {
-      error
+  fun handlePreviewSizeChanged_newSizeClearsPendingFrameAndAdvancesGeneration() {
+    val queuedTasks = mutableListOf<Runnable>()
+    val dispatcher = ConflatedExecutorDispatcher<AnalyzedFaceFrame>(
+      executor = Executor(queuedTasks::add),
+      onDispose = AnalyzedFaceFrame::recycle,
+    )
+    val state = stateWithResult(false)
+    handlePreviewSizeChanged(state, dispatcher, IntSize(100, 100))
+    val generation = state.currentAnalysisGeneration
+    var delivered = false
+    dispatcher.submit(
+      value = analyzedFrame(generation),
+      isCurrent = { state.isAnalysisGenerationCurrent(generation) },
+    ) {
+      delivered = true
     }
 
-    assertThat(actual).isSameInstanceAs(expected)
-    assertThat(cleanupCount).isEqualTo(1)
+    handlePreviewSizeChanged(state, dispatcher, IntSize(200, 100))
+    queuedTasks.single().run()
+
+    assertThat(state.previewSize.value).isEqualTo(Size(200f, 100f))
+    assertThat(state.isAnalysisGenerationCurrent(generation)).isFalse()
+    assertThat(delivered).isFalse()
   }
 
   @Test
-  fun createWithFailureCleanup_cleanupFailsAddsSuppressedFailure() {
-    val expected = OutOfMemoryError("expected")
-    val cleanupFailure = IllegalStateException("cleanup")
-
-    val actual = try {
-      createWithFailureCleanup<Unit>(
-        cleanup = { throw cleanupFailure },
-        create = { throw expected },
-      )
-      null
-    } catch (error: Throwable) {
-      error
+  fun handlePreviewUnavailable_clearsPendingFrameAndResetsTracking() {
+    val queuedTasks = mutableListOf<Runnable>()
+    val dispatcher = ConflatedExecutorDispatcher<AnalyzedFaceFrame>(
+      executor = Executor(queuedTasks::add),
+      onDispose = AnalyzedFaceFrame::recycle,
+    )
+    val state = stateWithResult(false)
+    state.updatePreviewSize(IntSize(100, 100))
+    val generation = state.currentAnalysisGeneration
+    var delivered = false
+    dispatcher.submit(
+      value = analyzedFrame(generation),
+      isCurrent = { state.isAnalysisGenerationCurrent(generation) },
+    ) {
+      delivered = true
     }
 
-    assertThat(actual).isSameInstanceAs(expected)
-    assertThat(expected.suppressed).asList().containsExactly(cleanupFailure)
+    handlePreviewUnavailable(state, dispatcher)
+    queuedTasks.single().run()
+
+    assertThat(state.isAnalysisGenerationCurrent(generation)).isFalse()
+    assertThat(delivered).isFalse()
   }
+}
+
+private fun analyzedFrame(generation: Long): AnalyzedFaceFrame {
+  return AnalyzedFaceFrame(
+    stateResult = FacePreviewAnalysisResult(
+      generation = generation,
+      faceRect = Rect(10f, 10f, 40f, 40f),
+      isStable = false,
+    ),
+    transformToken = newTransformToken(),
+    stableFrame = null,
+  )
 }

@@ -8,71 +8,67 @@ import androidx.compose.ui.geometry.Size
 import kotlin.math.abs
 
 /**
- * 判断连续人脸检测帧是否稳定。
+ * 判断连续人脸分析帧是否稳定
  *
- * [onFrame] 和 [reset] 均由 FacePreviewView 串行地在相机分析线程调用。
- * 实现必须在 [reset] 中清空所有跨帧累计状态。
- * 相机会话重建后分析线程实例可能变化，因此实现不应依赖固定的线程身份。
+ * [onFrame] 和 [reset] 在相机分析线程串行调用，线程实例可能随相机会话变化；同一个实例不能在多个预览间共享。
  */
 interface FacePreviewStability {
   /**
-   * 帧回调，调用时机：
-   *
-   * - 仅在人脸分析已启用、未因错误暂停且尚未稳定时调用，并非在相机预览期间始终调用。
-   * - 每个进入人脸分析流程的帧都会调用；没有完全位于预览区域内的人脸时也会调用，此时 [FacePreviewAnalysisFrame.faceRect] 为 [Rect.Zero]。
-   * - 返回 `true` 且当前帧包含有效人脸后，后续分析停止，不再调用；调用 [FacePreviewState.resetStability] 或其他内部恢复流程后，才会继续处理后续帧。
-   *
-   * 返回人脸是否稳定；没有完全位于预览区域内的人脸时返回值会被忽略。
+   * 处理单帧并返回人脸是否稳定；当前帧无有效人脸时 [FacePreviewAnalysisFrame.faceRect] 为 [Rect.Zero]，返回值会被忽略。
+   * 有效人脸帧返回 `true` 后停止后续分析，直到重置稳定状态。
    */
   fun onFrame(frame: FacePreviewAnalysisFrame): Boolean
 
-  /** 清空所有内部稳定性状态，准备重新处理后续帧。 */
+  /** 清空跨帧累计的稳定性状态 */
   fun reset()
 }
 
-/** 人脸静止后计算的当前帧取景状态，仅描述人脸框大小和位置。 */
+/** 人脸静止后计算的取景状态 */
 enum class FacePreviewFramingStatus {
-  /** 人脸太小了 */
+  /** 人脸尺寸过小 */
   FaceTooSmall,
 
-  /** 人脸太大了，已经无法同时满足对应方向的两侧边距要求。 */
+  /** 人脸尺寸过大，无法同时满足对应方向的两侧边距要求 */
   FaceTooLarge,
 
-  /** 人脸大小允许，但当前位置太靠近预览边缘。 */
+  /** 人脸尺寸合适，但位置过于靠近预览边缘 */
   FaceTooCloseToEdge,
 
-  /** 当前帧的人脸框大小和位置都合适，不代表已经满足持续静止时长要求。 */
+  /** 人脸尺寸和位置均合适 */
   FaceSuitable,
 }
 
-/**
- * 使用尺寸、预览边距、持续静止时长和变化阈值的默认稳定性算法。
- *
- * [sizeRatio] 是人脸框宽高占预览宽高比例中较大值的最小阈值；
- * [horizontalMarginRatio] 要求人脸框左、右边距分别与预览宽度的比例都严格大于该值；
- * [verticalMarginRatio] 要求人脸框上、下边距分别与预览高度的比例都严格大于该值。
- * [requiredStableDurationMillis] 是判定静止所需的持续时长，默认 500 毫秒；
- * [maxCenterMovementRatio] 分别以当前稳定段锚点人脸框的宽高为基准，限制后续帧中心点在水平和竖直方向的最大移动比例；
- * [maxSizeChangeRatio] 分别以锚点人脸框的宽高为基准，限制后续帧宽高的最大变化比例。
- * 这三个参数共同决定 [isStill]；只有 [isStill] 为 `true` 时才会计算 [currentFramingStatus]。
- */
+/** 基于人脸尺寸、预览边距和持续静止条件判断稳定性的默认实现，人脸先静止后才计算 [currentFramingStatus] */
 class DefaultFacePreviewStability internal constructor(
-  val sizeRatio: Float = DefaultSizeRatio,
-  val horizontalMarginRatio: Float = DefaultHorizontalMarginRatio,
-  val verticalMarginRatio: Float = DefaultVerticalMarginRatio,
-  requiredStableDurationMillis: Long = DefaultRequiredStableDurationMillis,
-  maxCenterMovementRatio: Float = DefaultMaxCenterMovementRatio,
-  maxSizeChangeRatio: Float = DefaultMaxSizeChangeRatio,
+  /** 人脸框宽高占预览宽高比例中较大值的最小阈值 */
+  val sizeRatio: Float = DEFAULT_SIZE_RATIO,
+  /** 人脸框左、右边距占预览宽度的最小比例（需严格大于该值） */
+  val horizontalMarginRatio: Float = DEFAULT_HORIZONTAL_MARGIN_RATIO,
+  /** 人脸框上、下边距占预览高度的最小比例（需严格大于该值） */
+  val verticalMarginRatio: Float = DEFAULT_VERTICAL_MARGIN_RATIO,
+  requiredStableDurationMillis: Long = DEFAULT_REQUIRED_STABLE_DURATION_MILLIS,
+  maxCenterMovementRatio: Float = DEFAULT_MAX_CENTER_MOVEMENT_RATIO,
+  maxSizeChangeRatio: Float = DEFAULT_MAX_SIZE_CHANGE_RATIO,
   timeSourceMillis: () -> Long,
 ) : FacePreviewStability {
 
+  /**
+   * 创建默认稳定性算法实例
+   *
+   * @param sizeRatio 人脸框宽高占预览宽高比例中较大值的最小阈值，默认 `0.1f`
+   * @param horizontalMarginRatio 人脸框左、右边距占预览宽度的最小比例，默认 `0.01f`
+   * @param verticalMarginRatio 人脸框上、下边距占预览高度的最小比例，默认 `0.01f`
+   * @param requiredStableDurationMillis 判定人脸静止所需的持续时长（毫秒），默认 `300L`
+   * @param maxCenterMovementRatio 相对静止锚点框宽高允许的中心点最大偏移比例，默认 `0.1f`
+   * @param maxSizeChangeRatio 相对静止锚点框宽高允许的尺寸最大变化比例，默认 `0.1f`
+   */
   constructor(
-    sizeRatio: Float = DefaultSizeRatio,
-    horizontalMarginRatio: Float = DefaultHorizontalMarginRatio,
-    verticalMarginRatio: Float = DefaultVerticalMarginRatio,
-    requiredStableDurationMillis: Long = DefaultRequiredStableDurationMillis,
-    maxCenterMovementRatio: Float = DefaultMaxCenterMovementRatio,
-    maxSizeChangeRatio: Float = DefaultMaxSizeChangeRatio,
+    sizeRatio: Float = DEFAULT_SIZE_RATIO,
+    horizontalMarginRatio: Float = DEFAULT_HORIZONTAL_MARGIN_RATIO,
+    verticalMarginRatio: Float = DEFAULT_VERTICAL_MARGIN_RATIO,
+    requiredStableDurationMillis: Long = DEFAULT_REQUIRED_STABLE_DURATION_MILLIS,
+    maxCenterMovementRatio: Float = DEFAULT_MAX_CENTER_MOVEMENT_RATIO,
+    maxSizeChangeRatio: Float = DEFAULT_MAX_SIZE_CHANGE_RATIO,
   ) : this(
     sizeRatio = sizeRatio,
     horizontalMarginRatio = horizontalMarginRatio,
@@ -82,12 +78,6 @@ class DefaultFacePreviewStability internal constructor(
     maxSizeChangeRatio = maxSizeChangeRatio,
     timeSourceMillis = ::monotonicTimeMillis,
   )
-
-  init {
-    require(sizeRatio.isFinite() && sizeRatio >= 0f) { "sizeRatio must be finite and non-negative." }
-    require(horizontalMarginRatio.isFinite() && horizontalMarginRatio >= 0f) { "horizontalMarginRatio must be finite and non-negative." }
-    require(verticalMarginRatio.isFinite() && verticalMarginRatio >= 0f) { "verticalMarginRatio must be finite and non-negative." }
-  }
 
   private val _tracker = FaceStabilityTracker(
     requiredStableDurationMillis = requiredStableDurationMillis,
@@ -99,13 +89,15 @@ class DefaultFacePreviewStability internal constructor(
   private val _isStill = mutableStateOf(false)
   private val _currentFramingStatus = mutableStateOf<FacePreviewFramingStatus?>(null)
 
-  /** 人脸框是否满足持续静止时长要求，无有效数据或调用 [reset] 后为 `false`。 */
-  val isStill: State<Boolean>
-    get() = _isStill
+  private var _deferStatePublish = false
+  private var _trackedFramingStatus: FacePreviewFramingStatus? = null
+  private var _pendingSnapshot: DefaultStabilitySnapshot? = null
 
-  /** 最近一次人脸静止时计算的取景状态；无有效数据或调用 [reset] 后为 `null`，有效但未静止的帧不会清空。 */
-  val currentFramingStatus: State<FacePreviewFramingStatus?>
-    get() = _currentFramingStatus
+  /** 人脸框是否满足持续静止时长要求，无有效人脸或重置后为 `false` */
+  val isStill: State<Boolean> = _isStill
+
+  /** 最近一次人脸静止时计算的取景状态，无有效人脸或重置后为 `null`，未静止的有效人脸帧保持上次结果 */
+  val currentFramingStatus: State<FacePreviewFramingStatus?> = _currentFramingStatus
 
   override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean {
     val faceRect = frame.faceRect
@@ -122,12 +114,22 @@ class DefaultFacePreviewStability internal constructor(
       calculatedFramingStatus = null
     } else {
       calculatedIsStill = _tracker.update(faceRect)
-      calculatedFramingStatus = if (calculatedIsStill) calculateStatus(calculatedSizeRatio, calculatedMarginRatio) else _currentFramingStatus.value
+      calculatedFramingStatus = if (calculatedIsStill) {
+        calculateStatus(calculatedSizeRatio, calculatedMarginRatio)
+      } else {
+        _trackedFramingStatus
+      }
     }
 
-    Snapshot.withMutableSnapshot {
-      _isStill.value = calculatedIsStill
-      _currentFramingStatus.value = calculatedFramingStatus
+    _trackedFramingStatus = calculatedFramingStatus
+    val snapshot = DefaultStabilitySnapshot(
+      isStill = calculatedIsStill,
+      framingStatus = calculatedFramingStatus,
+    )
+    if (_deferStatePublish) {
+      _pendingSnapshot = snapshot
+    } else {
+      publishSnapshot(snapshot)
     }
 
     return calculatedIsStill &&
@@ -136,12 +138,40 @@ class DefaultFacePreviewStability internal constructor(
 
   override fun reset() {
     _tracker.reset()
+    _trackedFramingStatus = null
+    _pendingSnapshot = null
+    if (!_deferStatePublish) {
+      clearPublishedState()
+    }
+  }
+
+  /** 绑定到 [FacePreviewState] 后延迟由主线程随帧结果统一发布 UI 状态 */
+  internal fun attachToPreviewState() {
+    _deferStatePublish = true
+  }
+
+  /** 取出并清空待主线程发布的最新状态快照 */
+  internal fun consumePendingSnapshot(): DefaultStabilitySnapshot? {
+    return _pendingSnapshot.also { _pendingSnapshot = null }
+  }
+
+  /** 在主线程同步更新 [isStill] 和 [currentFramingStatus] */
+  internal fun publishSnapshot(snapshot: DefaultStabilitySnapshot) {
+    Snapshot.withMutableSnapshot {
+      _isStill.value = snapshot.isStill
+      _currentFramingStatus.value = snapshot.framingStatus
+    }
+  }
+
+  /** 在主线程将已发布的静止与取景状态重置为初始值 */
+  internal fun clearPublishedState() {
     Snapshot.withMutableSnapshot {
       _isStill.value = false
       _currentFramingStatus.value = null
     }
   }
 
+  /** 按过小、过大、靠边、合适的优先级计算取景状态 */
   private fun calculateStatus(
     sizeRatio: Size,
     marginRatio: Rect,
@@ -164,19 +194,86 @@ class DefaultFacePreviewStability internal constructor(
       FacePreviewFramingStatus.FaceTooCloseToEdge
     }
   }
+
+  init {
+    require(sizeRatio.isFinite() && sizeRatio >= 0f) { "sizeRatio must be finite and non-negative." }
+    require(horizontalMarginRatio.isFinite() && horizontalMarginRatio >= 0f) { "horizontalMarginRatio must be finite and non-negative." }
+    require(verticalMarginRatio.isFinite() && verticalMarginRatio >= 0f) { "verticalMarginRatio must be finite and non-negative." }
+  }
 }
 
-private const val DefaultSizeRatio = 0.1f
+internal data class DefaultStabilitySnapshot(
+  val isStill: Boolean,
+  val framingStatus: FacePreviewFramingStatus?,
+)
 
-private const val DefaultHorizontalMarginRatio = 0.01f
-private const val DefaultVerticalMarginRatio = 0.01f
+/** 以锚点框为基准跟踪人脸连续静止时长 */
+internal class FaceStabilityTracker(
+  private val requiredStableDurationMillis: Long,
+  private val maxCenterMovementRatio: Float,
+  private val maxSizeChangeRatio: Float,
+  private val monotonicTimeMillis: () -> Long = ::monotonicTimeMillis,
+) {
+  private var _anchor: Rect? = null
+  private var _stableStartTimeMillis: Long? = null
 
-private const val DefaultRequiredStableDurationMillis = 500L
-private const val DefaultMaxCenterMovementRatio = 0.1f
-private const val DefaultMaxSizeChangeRatio = 0.1f
+  /** 更新当前人脸框，超出锚点阈值时重置锚点，持续静止达到要求时长后返回 `true` */
+  fun update(current: Rect): Boolean {
+    val currentTimeMillis = monotonicTimeMillis()
+    val currentAnchor = _anchor
+    if (currentAnchor == null || !current.isCloseTo(currentAnchor)) {
+      _anchor = current
+      _stableStartTimeMillis = currentTimeMillis
+      return requiredStableDurationMillis == 0L
+    }
 
-private fun monotonicTimeMillis(): Long = System.nanoTime() / 1_000_000L
+    val stableStartTimeMillis = checkNotNull(_stableStartTimeMillis)
+    return currentTimeMillis - stableStartTimeMillis >= requiredStableDurationMillis
+  }
 
+  /** 清空静止锚点和起始时间 */
+  fun reset() {
+    _anchor = null
+    _stableStartTimeMillis = null
+  }
+
+  /** 判断当前框相对锚点框的中心偏移和尺寸变化是否都在阈值内 */
+  private fun Rect.isCloseTo(anchor: Rect): Boolean {
+    val centerIsStable = abs(center.x - anchor.center.x) <= anchor.width * maxCenterMovementRatio &&
+      abs(center.y - anchor.center.y) <= anchor.height * maxCenterMovementRatio
+
+    val sizeIsStable = abs(width - anchor.width) <= anchor.width * maxSizeChangeRatio &&
+      abs(height - anchor.height) <= anchor.height * maxSizeChangeRatio
+
+    return centerIsStable && sizeIsStable
+  }
+
+  init {
+    require(requiredStableDurationMillis >= 0L) { "requiredStableDurationMillis must be non-negative." }
+    require(maxCenterMovementRatio.isFinite() && maxCenterMovementRatio >= 0f) { "maxCenterMovementRatio must be finite and non-negative." }
+    require(maxSizeChangeRatio.isFinite() && maxSizeChangeRatio >= 0f) { "maxSizeChangeRatio must be finite and non-negative." }
+  }
+}
+
+/** 默认最小人脸尺寸比例阈值 */
+private const val DEFAULT_SIZE_RATIO = 0.1f
+
+/** 默认最小水平边距比例阈值 */
+private const val DEFAULT_HORIZONTAL_MARGIN_RATIO = 0.01f
+
+/** 默认最小垂直边距比例阈值 */
+private const val DEFAULT_VERTICAL_MARGIN_RATIO = 0.01f
+
+/** 默认持续静止判定时长（毫秒） */
+private const val DEFAULT_REQUIRED_STABLE_DURATION_MILLIS = 300L
+
+/** 默认中心点最大偏移比例阈值 */
+private const val DEFAULT_MAX_CENTER_MOVEMENT_RATIO = 0.1f
+
+/** 默认尺寸最大变化比例阈值 */
+private const val DEFAULT_MAX_SIZE_CHANGE_RATIO = 0.1f
+
+/** 计算人脸框宽高占预览宽高的比例，输入无效时返回 `null` */
 internal fun calculateSizeRatio(
   rect: Rect,
   size: Size,
@@ -198,6 +295,7 @@ internal fun calculateSizeRatio(
   return Size(widthRatio, heightRatio)
 }
 
+/** 计算人脸框四边到预览边界的距离占预览宽高的比例，输入无效时返回 `null` */
 internal fun calculateMarginRatio(
   rect: Rect,
   size: Size,
@@ -225,6 +323,7 @@ internal fun calculateMarginRatio(
   return Rect(leftRatio, topRatio, rightRatio, bottomRatio)
 }
 
+/** 判断四边边距比例是否均严格大于对应方向的最小阈值 */
 internal fun Rect.hasRequiredEdgeMargins(
   horizontalMarginRatio: Float,
   verticalMarginRatio: Float,
@@ -235,46 +334,6 @@ internal fun Rect.hasRequiredEdgeMargins(
     bottom > verticalMarginRatio
 }
 
-internal class FaceStabilityTracker(
-  private val requiredStableDurationMillis: Long,
-  private val maxCenterMovementRatio: Float,
-  private val maxSizeChangeRatio: Float,
-  private val monotonicTimeMillis: () -> Long = ::monotonicTimeMillis,
-) {
-  private var _anchor: Rect? = null
-  private var _stableStartTimeMillis: Long? = null
-
-  init {
-    require(requiredStableDurationMillis >= 0L) { "requiredStableDurationMillis must be non-negative." }
-    require(maxCenterMovementRatio.isFinite() && maxCenterMovementRatio >= 0f) { "maxCenterMovementRatio must be finite and non-negative." }
-    require(maxSizeChangeRatio.isFinite() && maxSizeChangeRatio >= 0f) { "maxSizeChangeRatio must be finite and non-negative." }
-  }
-
-  fun update(current: Rect): Boolean {
-    val currentTimeMillis = monotonicTimeMillis()
-    val currentAnchor = _anchor
-    if (currentAnchor == null || !current.isCloseTo(currentAnchor)) {
-      _anchor = current
-      _stableStartTimeMillis = currentTimeMillis
-      return requiredStableDurationMillis == 0L
-    }
-
-    val stableStartTimeMillis = checkNotNull(_stableStartTimeMillis)
-    return currentTimeMillis - stableStartTimeMillis >= requiredStableDurationMillis
-  }
-
-  fun reset() {
-    _anchor = null
-    _stableStartTimeMillis = null
-  }
-
-  private fun Rect.isCloseTo(anchor: Rect): Boolean {
-    val centerIsStable = abs(center.x - anchor.center.x) <= anchor.width * maxCenterMovementRatio &&
-      abs(center.y - anchor.center.y) <= anchor.height * maxCenterMovementRatio
-
-    val sizeIsStable = abs(width - anchor.width) <= anchor.width * maxSizeChangeRatio &&
-      abs(height - anchor.height) <= anchor.height * maxSizeChangeRatio
-
-    return centerIsStable && sizeIsStable
-  }
+private fun monotonicTimeMillis(): Long {
+  return System.nanoTime() / 1_000_000L
 }

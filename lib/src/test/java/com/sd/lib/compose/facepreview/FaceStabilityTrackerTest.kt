@@ -71,11 +71,13 @@ class FaceStabilityTrackerTest {
     clock.advanceBy(500L)
     assertThat(tracker.update(Rect(1f, 1f, 101f, 101f))).isTrue()
   }
+}
 
-  private fun createTracker(
-    requiredStableDurationMillis: Long,
-    monotonicTimeMillis: () -> Long,
-  ) = FaceStabilityTracker(
+private fun createTracker(
+  requiredStableDurationMillis: Long,
+  monotonicTimeMillis: () -> Long,
+): FaceStabilityTracker {
+  return FaceStabilityTracker(
     requiredStableDurationMillis = requiredStableDurationMillis,
     maxCenterMovementRatio = 0.1f,
     maxSizeChangeRatio = 0.1f,

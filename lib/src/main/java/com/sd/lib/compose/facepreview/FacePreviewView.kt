@@ -8,7 +8,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -27,49 +26,17 @@ import com.sd.lib.compose.camera.rememberCameraDevicesState
 import com.sd.lib.compose.camera.rememberCameraPreviewState
 import com.sd.lib.facedetector.FaceDetector
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * 基于 [FaceDetector] 的 Compose 人脸预览。
+ * 基于 [FaceDetector] 的人脸检测相机预览组件
  *
- * 人脸分析：
- *
- * - [faceDetector] 和 [FacePreviewStability.onFrame] 在相机分析线程同步调用，[FacePreviewState] 状态和外部回调在主线程发布。
- * - 按检测结果顺序使用第一个完全位于预览区域内的人脸，没有符合条件的人脸时清空人脸框。
- * - 达到稳定条件后暂停分析和预览采样；调用 [FacePreviewState.resetStability] 可重置稳定状态并继续识别。
- * - 暂停采样时保持当前相机会话，已经排队的采样仍可能完成。
- *
- * 稳定帧回调：
- *
- * - 稳定状态首次从 `false` 变为 `true` 时，[onStableFrame] 会在主线程收到 [FacePreviewFrame]。
- * - 完整帧和人脸区域图片均应用与预览一致的旋转；[isStableFrameMirrored] 为 `true` 时还会应用与预览一致的镜像。
- * - [faceImageExpansionRatio] 控制人脸区域图片相对检测框的扩张比例，默认为 `0.5` 且必须是有限非负数；
- *   例如 `0.1` 表示宽和高分别增加 10%，扩张区域超出原图时会裁到图片边界。
- * - 使用 [FacePreviewFrameSource.Preview] 时，图片不应用预览容器缩放、`ContentScale` 裁剪、[overlay] 或外部 [modifier] 裁剪。
- * - 使用 [FacePreviewFrameSource.PreviewSampled] 时，图片已应用 `ContentScale` 并裁到预览区域，但不包含镜像、[overlay] 或外部 [modifier] 内容。
- *
- * 摄像头选择与镜像：
- *
- * - [cameraId] 非空时按不透明标识精确选择；为 `null` 时使用当前枚举到的第一个摄像头。
- * - [mirrorMode] 控制预览显示和人脸框坐标的镜像，[isStableFrameMirrored] 单独控制稳定帧图片是否采用相同镜像。
- * - [devicesState] 可与同一界面的设备选择 UI 或其他预览共享，用于复用摄像头枚举、快照和手动刷新入口。
- *
- * 错误与恢复：
- *
- * - 人脸分析抛出 [Exception] 或发生 [OutOfMemoryError] 后暂停分析和预览采样，将故障发布到 [FacePreviewState.failure] 并调用 [onError]。
- * - 稳定帧无法转换为 [FacePreviewFrame] 时按可恢复的人脸分析故障处理。
- * - 其他 [Error] 会在恢复内部状态后继续抛出，不会转换为普通检测错误。
- * - 更换 [faceDetector]、调用 [FacePreviewState.retry] 或 [FacePreviewState.resetStability] 后恢复人脸分析。
- * - 相机发生不可恢复错误时，可调用 [cameraState] 的 [CameraPreviewState.retry] 重新绑定会话。
- *
- * 布局与状态：
- *
- * - [modifier] 决定预览布局区域；尺寸为零时暂停分析，恢复为非零尺寸后继续识别。
- * - [contentScale] 控制相机画面在预览区域中的缩放方式。
- * - [frameSource] 控制人脸检测使用原始预览帧还是按间隔截取的预览区域。
- * - [state] 暴露预览尺寸、人脸框和稳定状态，每个正在组合的预览必须使用独立实例。
- * - [overlay] 绘制在预览之上，默认显示 [state] 当前的人脸框。
- *
- * 权限：调用方必须在组合本组件前取得 `android.permission.CAMERA` 权限。
+ * - 调用前需先取得 `android.permission.CAMERA` 权限。
+ * - 按检测结果顺序选取第一个完全位于预览区域内的人脸并更新 [FacePreviewState.faceRect]，无符合条件的人脸时置空。
+ * - 人脸首次达到稳定条件时暂停后续分析，并在主线程通过 [onStableFrame] 交付 [FacePreviewFrame]；调用 [FacePreviewState.resetStability] 可继续识别。
+ * - [mirrorMode] 控制预览画面与人脸框坐标的镜像，[isStableFrameMirrored] 单独控制稳定帧图片是否镜像。
+ * - [faceImageExpansionRatio] 控制 [FacePreviewFrame.faceImage] 相对检测框的宽高扩张比例，必须为有限非负数。
+ * - 人脸分析异常会记录到 [FacePreviewState.failure] 并回调 [onError]，可通过更换 [faceDetector]、调用 [FacePreviewState.retry] 或 [FacePreviewState.resetStability] 恢复；相机异常也会回调 [onError]，可通过 [CameraPreviewState.retry] 恢复。
  */
 @Composable
 fun FacePreviewView(
@@ -83,7 +50,7 @@ fun FacePreviewView(
   contentScale: ContentScale = ContentScale.Crop,
   frameSource: FacePreviewFrameSource = FacePreviewFrameSource.Preview,
   isStableFrameMirrored: Boolean = false,
-  faceImageExpansionRatio: Float = DefaultFaceImageExpansionRatio,
+  faceImageExpansionRatio: Float = DEFAULT_FACE_IMAGE_EXPANSION_RATIO,
   onError: (Throwable) -> Unit = {},
   onStableFrame: (FacePreviewFrame) -> Unit,
   overlay: @Composable () -> Unit = { FacePreviewRectView(rect = state.faceRect.value) },
@@ -94,11 +61,42 @@ fun FacePreviewView(
     val mainHandler = Handler(Looper.getMainLooper())
     Executor { command -> mainHandler.post(command) }
   }
+  val frameDispatcher = remember(mainExecutor) {
+    ConflatedExecutorDispatcher(
+      executor = mainExecutor,
+      onDispose = AnalyzedFaceFrame::recycle,
+    )
+  }
+  val activeBinding = remember { AtomicReference<FacePreviewBinding?>(null) }
   val usesSampledFrames = frameSource is FacePreviewFrameSource.PreviewSampled
   val errorCallback by rememberUpdatedState(onError)
   val stableFrameCallback by rememberUpdatedState(onStableFrame)
-  // 坐标或稳定帧配置变化时重建协调器，由 DisposableEffect 清空旧跟踪结果。
-  val frameCoordinator = remember(
+  val previewResolution = cameraState.previewResolution.value
+  val previewSizeChangedCallback = remember(state, frameDispatcher) {
+    { size: IntSize -> handlePreviewSizeChanged(state, frameDispatcher, size) }
+  }
+
+  SideEffect {
+    if (state.updateDetectorIdentity(faceDetector)) {
+      frameDispatcher.clear()
+    }
+    activeBinding.set(
+      FacePreviewBinding(
+        faceDetector = faceDetector,
+        isStableFrameMirrored = isStableFrameMirrored,
+        faceImageExpansionRatio = faceImageExpansionRatio,
+      ),
+    )
+  }
+
+  LaunchedEffect(state, frameDispatcher, previewResolution) {
+    if (previewResolution == IntSize.Zero) {
+      handlePreviewUnavailable(state, frameDispatcher)
+    }
+  }
+
+  // 坐标或稳定帧参数变化时清空待发布帧并重置未完成的稳定性累计
+  DisposableEffect(
     state,
     cameraState,
     devicesState,
@@ -108,34 +106,75 @@ fun FacePreviewView(
     usesSampledFrames,
     isStableFrameMirrored,
     faceImageExpansionRatio,
-    mainExecutor,
-  ) { DetectedFrameCoordinator(mainExecutor) }
-  val previewResolution = cameraState.previewResolution.value
-  val previewSize = state.previewSize.value
-  val previewSizeChangedCallback = remember(state, frameCoordinator) {
-    { size: IntSize -> handlePreviewSizeChanged(state, frameCoordinator, size) }
-  }
-
-  SideEffect {
-    updateFaceDetectorIdentity(
-      state = state,
-      detector = faceDetector,
-      frameCoordinator = frameCoordinator,
-    )
-  }
-
-  LaunchedEffect(state, frameCoordinator, previewResolution) {
-    if (previewResolution == IntSize.Zero) {
-      handlePreviewUnavailable(state, frameCoordinator)
-    }
-  }
-
-  DisposableEffect(frameCoordinator) {
+  ) {
     onDispose {
-      frameCoordinator.close()
+      frameDispatcher.clear()
       state.resetTracking()
     }
   }
+
+  DisposableEffect(state) {
+    onDispose {
+      activeBinding.set(null)
+      frameDispatcher.clear()
+      state.onPreviewDisposed()
+    }
+  }
+
+  val frameCallback: (CameraFrame) -> Unit = remember(state, cameraState, frameDispatcher, mainExecutor, activeBinding) {
+    frameCallback@{ frame ->
+      val binding = activeBinding.get() ?: return@frameCallback
+      val frameTransformToken = frame.transformToken
+      if (!cameraState.isFrameTransformCurrent(frameTransformToken)) return@frameCallback
+
+      state.withAnalysisSession { generation, previewSize ->
+        val analyzedFrame = try {
+          analyzeFrame(
+            frame = frame,
+            previewState = cameraState,
+            faceDetector = binding.faceDetector,
+            state = state,
+            generation = generation,
+            previewSize = previewSize,
+            isStableFrameMirrored = binding.isStableFrameMirrored,
+            faceImageExpansionRatio = binding.faceImageExpansionRatio,
+          )
+        } catch (error: Exception) {
+          if (state.pauseForAnalysisError(generation)) {
+            frameDispatcher.clear()
+            mainExecutor.execute {
+              if (!state.isAnalysisGenerationCurrent(generation)) return@execute
+              if (!cameraState.isFrameTransformCurrent(frameTransformToken)) {
+                state.resetTracking()
+                return@execute
+              }
+              frameDispatcher.clear()
+              state.stopDetectionAfterError(error)
+              errorCallback(error)
+            }
+          }
+          null
+        } ?: return@withAnalysisSession
+
+        frameDispatcher.submit(
+          value = analyzedFrame,
+          isCurrent = { state.isAnalysisGenerationCurrent(generation) },
+        ) { currentResult ->
+          if (!cameraState.isFrameTransformCurrent(currentResult.transformToken)) {
+            state.resetTracking()
+            return@submit
+          }
+          if (!state.publishAnalysisResult(currentResult.stateResult)) return@submit
+          if (currentResult.stateResult.isStable) {
+            frameDispatcher.clear()
+            deliverStableFrame(currentResult.takeStableFrame(), stableFrameCallback)
+          }
+        }
+      }
+    }
+  }
+
+  val frameProcessor = createFacePreviewFrameProcessor(frameSource, state, frameCallback)
 
   Box(
     modifier = modifier
@@ -143,106 +182,27 @@ fun FacePreviewView(
       .onSizeChanged(previewSizeChangedCallback),
     propagateMinConstraints = true,
   ) {
-    // 会话输入变化时隔离内部 rememberUpdatedState，避免旧会话改用新协调器处理帧。
-    key(cameraState, devicesState, cameraId) {
-      val frameCallback: (CameraFrame) -> Unit = frameCallback@{ frame ->
-        val frameTransformToken = frame.transformToken
-        if (!cameraState.isFrameTransformCurrent(frameTransformToken)) return@frameCallback
-
-        val initialAnalysisGeneration = state.currentAnalysisGeneration
-        if (
-          !frameCoordinator.prepareFrame(
-            transformToken = frameTransformToken,
-            analysisGeneration = initialAnalysisGeneration,
-            isFrameCurrent = {
-              state.isAnalysisGenerationCurrent(initialAnalysisGeneration) &&
-                cameraState.isFrameTransformCurrent(frameTransformToken)
-            },
-          )
-        ) {
-          return@frameCallback
-        }
-
-        var coordinatorGeneration = frameCoordinator.currentGeneration
-        state.runAnalysisFrameWithLease(
-          initialAnalysisGeneration = initialAnalysisGeneration,
-          onFailure = { analysisGeneration, error ->
-            if (!error.isRecoverableFaceAnalysisFailure()) throw error
-            frameCoordinator.submitError(
-              generation = coordinatorGeneration,
-              analysisGeneration = analysisGeneration,
-              transformToken = frameTransformToken,
-              error = error,
-              isErrorCurrent = {
-                state.isAnalysisGenerationCurrent(analysisGeneration) &&
-                  cameraState.isFrameTransformCurrent(frameTransformToken)
-              },
-            ) { currentError ->
-              state.stopDetectionAfterError(currentError)
-              frameCoordinator.invalidate()
-              errorCallback(currentError)
-            }
-          },
-        ) { snapshot ->
-          val frameHandle = frameCoordinator.beginFrame(faceDetector) ?: return@runAnalysisFrameWithLease
-          coordinatorGeneration = frameHandle.generation
-          val result = analyzeFrame(
-            frame = frame,
-            previewState = cameraState,
-            faceDetector = faceDetector,
-            state = state,
-            analysisSnapshot = snapshot,
-            frameCoordinator = frameCoordinator,
-            frameHandle = frameHandle,
-            isStableFrameMirrored = isStableFrameMirrored,
-            faceImageExpansionRatio = faceImageExpansionRatio,
-          ) ?: return@runAnalysisFrameWithLease
-
-          createWithFailureCleanup(cleanup = { result.recycle() }) {
-            frameCoordinator.submit(frameHandle, result) { currentResult ->
-              if (!cameraState.isFrameTransformCurrent(currentResult.transformToken)) {
-                state.resetTracking()
-                return@submit
-              }
-
-              if (!state.publishAnalysisResult(currentResult.stateResult)) return@submit
-              if (currentResult.stateResult.isStable) frameCoordinator.invalidate()
-
-              if (currentResult.stateResult.isStable) {
-                deliverStableFrame(currentResult.takeStableFrame(), stableFrameCallback)
-              }
-            }
-          }
-        }
-      }
-      val frameProcessor = createFacePreviewFrameProcessor(frameSource, state, frameCallback)
-      CameraPreview(
-        state = cameraState,
-        devicesState = devicesState,
-        cameraId = cameraId,
-        mirrorMode = mirrorMode,
-        contentScale = contentScale,
-        onError = { error ->
-          handlePreviewError(
-            frameCoordinator = frameCoordinator,
-            error = error,
-            onError = { currentError -> errorCallback(currentError) },
-          )
-        },
-        frameProcessor = frameProcessor,
-      )
-    }
-
-    SideEffect {
-      if (previewResolution != IntSize.Zero && !previewSize.isEmpty()) {
-        frameCoordinator.markTransformReady()
-      }
-    }
+    CameraPreview(
+      state = cameraState,
+      devicesState = devicesState,
+      cameraId = cameraId,
+      mirrorMode = mirrorMode,
+      contentScale = contentScale,
+      onError = { error -> errorCallback(error) },
+      frameProcessor = frameProcessor,
+    )
 
     overlay()
   }
 }
 
+private class FacePreviewBinding(
+  val faceDetector: FaceDetector,
+  val isStableFrameMirrored: Boolean,
+  val faceImageExpansionRatio: Float,
+)
+
+/** 根据 [source] 创建帧处理器，稳定或故障暂停时拉长采样间隔以停止截图并保留相机会话 */
 internal fun createFacePreviewFrameProcessor(
   source: FacePreviewFrameSource,
   state: FacePreviewState,
@@ -251,7 +211,6 @@ internal fun createFacePreviewFrameProcessor(
   return when (source) {
     FacePreviewFrameSource.Preview -> FrameProcessor.Preview(onFrame)
     is FacePreviewFrameSource.PreviewSampled -> {
-      // 保持采样模式暂停截图以保留相机会话，避免 Long.MAX_VALUE 在 Handler.postDelayed 中相加溢出
       val intervalMillis = if (state.isStable.value || state.failure.value != null) {
         PAUSED_SAMPLE_INTERVAL_MILLIS
       } else {
@@ -262,50 +221,30 @@ internal fun createFacePreviewFrameProcessor(
   }
 }
 
-internal fun updateFaceDetectorIdentity(
-  state: FacePreviewState,
-  detector: Any,
-  frameCoordinator: DetectedFrameCoordinator,
-  invalidateFrames: () -> Unit = frameCoordinator::invalidate,
-) {
-  val detectorChanged = state.updateDetectorIdentity(detector)
-  val coordinatorDetectorChanged = frameCoordinator.updateDetectorIdentity(detector)
-  if (detectorChanged || coordinatorDetectorChanged) invalidateFrames()
-  if (!detectorChanged) return
-  // 失效期间已开始的帧仍可能把 shouldDetect 置为 false，最后再复位以保证可以继续检测。
-  state.resetTracking()
-}
-
-internal fun handlePreviewError(
-  frameCoordinator: DetectedFrameCoordinator,
-  error: Throwable,
-  onError: (Throwable) -> Unit,
-) {
-  // CameraPreview 允许旧会话已经开始的帧延迟报错，错误本身不能失效新会话。
-  if (!frameCoordinator.isActive) return
-  onError(error)
-}
-
+/** 预览流不可用时清空待发布帧并重置未完成的跟踪状态 */
 internal fun handlePreviewUnavailable(
   state: FacePreviewState,
-  frameCoordinator: DetectedFrameCoordinator,
+  frameDispatcher: ConflatedExecutorDispatcher<AnalyzedFaceFrame>,
 ) {
-  if (!frameCoordinator.isActive) return
-  frameCoordinator.invalidateTransform()
+  frameDispatcher.clear()
   state.resetTracking()
 }
 
+/** 预览布局尺寸变化时清空待发布帧、更新尺寸并重置未完成的跟踪状态 */
 internal fun handlePreviewSizeChanged(
   state: FacePreviewState,
-  frameCoordinator: DetectedFrameCoordinator,
+  frameDispatcher: ConflatedExecutorDispatcher<AnalyzedFaceFrame>,
   size: IntSize,
 ) {
   if (state.previewSize.value == size.toSize()) return
 
-  frameCoordinator.invalidateTransform()
+  frameDispatcher.clear()
   state.updatePreviewSize(size)
   state.resetTracking()
 }
 
+/** 暂停预览采样时使用的超长间隔，取 [Int.MAX_VALUE] 避免 `Handler.postDelayed` 时间相加溢出 */
 internal const val PAUSED_SAMPLE_INTERVAL_MILLIS = Int.MAX_VALUE.toLong()
-private const val DefaultFaceImageExpansionRatio = 0.5f
+
+/** 默认人脸裁剪区域相对检测框的宽高扩张比例 */
+private const val DEFAULT_FACE_IMAGE_EXPANSION_RATIO = 0.5f

@@ -46,21 +46,21 @@ class DetectedFaceCandidateTest {
 
     assertThat(result).isTrue()
   }
+}
 
-  private fun candidate(previewFaceRect: RectF): DetectedFaceCandidate {
-    return DetectedFaceCandidate(
-      rawFaceRect = rectF(0f, 0f, 10f, 10f),
-      previewFaceRect = previewFaceRect,
-    )
-  }
+private fun candidate(previewFaceRect: RectF): DetectedFaceCandidate {
+  return DetectedFaceCandidate(
+    rawFaceRect = rectF(0f, 0f, 10f, 10f),
+    previewFaceRect = previewFaceRect,
+  )
+}
 
-  /** android.jar 的 RectF 参数构造方法在 JVM 单测中不会写入字段。 */
-  private fun rectF(left: Float, top: Float, right: Float, bottom: Float): RectF {
-    return RectF().apply {
-      this.left = left
-      this.top = top
-      this.right = right
-      this.bottom = bottom
-    }
+/** android.jar 的 RectF 参数构造方法在 JVM 单测中不会写入字段 */
+private fun rectF(left: Float, top: Float, right: Float, bottom: Float): RectF {
+  return RectF().apply {
+    this.left = left
+    this.top = top
+    this.right = right
+    this.bottom = bottom
   }
 }

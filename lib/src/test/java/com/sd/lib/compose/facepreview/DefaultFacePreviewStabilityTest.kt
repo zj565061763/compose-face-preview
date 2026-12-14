@@ -3,7 +3,6 @@ package com.sd.lib.compose.facepreview
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import com.google.common.truth.Truth.assertThat
-import com.sd.lib.compose.camera.CameraFrame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -11,7 +10,7 @@ import org.junit.runners.JUnit4
 @RunWith(JUnit4::class)
 class DefaultFacePreviewStabilityTest {
   @Test
-  fun stability_defaultDurationRequiresFiveHundredMilliseconds() {
+  fun stability_defaultDurationRequiresThreeHundredMilliseconds() {
     val clock = TestMonotonicClock()
     val stability = DefaultFacePreviewStability(
       timeSourceMillis = clock::now,
@@ -23,7 +22,7 @@ class DefaultFacePreviewStabilityTest {
     val previewSize = Size(100f, 100f)
 
     assertThat(stability.onFrame(rect, previewSize)).isFalse()
-    clock.advanceBy(499L)
+    clock.advanceBy(299L)
     assertThat(stability.onFrame(rect, previewSize)).isFalse()
     clock.advanceBy(1L)
 
@@ -82,10 +81,10 @@ class DefaultFacePreviewStabilityTest {
     val previewSize = Size(100f, 100f)
 
     assertThat(
-      qualifyingStability.onFrame(Rect(45.5f, 45f, 54.5f, 55f), previewSize)
+      qualifyingStability.onFrame(Rect(45.5f, 45f, 54.5f, 55f), previewSize),
     ).isTrue()
     assertThat(
-      undersizedStability.onFrame(Rect(45.5f, 45.5f, 54.5f, 54.5f), previewSize)
+      undersizedStability.onFrame(Rect(45.5f, 45.5f, 54.5f, 54.5f), previewSize),
     ).isFalse()
   }
 
@@ -363,14 +362,16 @@ class DefaultFacePreviewStabilityTest {
     clock.advanceBy(500L)
     assertThat(stability.onFrame(rect, previewSize)).isTrue()
   }
+}
 
-  private fun createStability(
-    requiredStableDurationMillis: Long = 0L,
-    monotonicTimeMillis: () -> Long = { 0L },
-    sizeRatio: Float = 0.3f,
-    horizontalMarginRatio: Float = 0f,
-    verticalMarginRatio: Float = 0f,
-  ) = DefaultFacePreviewStability(
+private fun createStability(
+  requiredStableDurationMillis: Long = 0L,
+  monotonicTimeMillis: () -> Long = { 0L },
+  sizeRatio: Float = 0.3f,
+  horizontalMarginRatio: Float = 0f,
+  verticalMarginRatio: Float = 0f,
+): DefaultFacePreviewStability {
+  return DefaultFacePreviewStability(
     timeSourceMillis = monotonicTimeMillis,
     sizeRatio = sizeRatio,
     requiredStableDurationMillis = requiredStableDurationMillis,
@@ -379,20 +380,11 @@ class DefaultFacePreviewStabilityTest {
     horizontalMarginRatio = horizontalMarginRatio,
     verticalMarginRatio = verticalMarginRatio,
   )
+}
 
-  private fun FacePreviewStability.onFrame(
-    faceRect: Rect,
-    previewSize: Size,
-  ): Boolean {
-    return onFrame(
-      object : FacePreviewAnalysisFrame {
-        override val cameraFrame: CameraFrame
-          get() = error("Synthetic frame does not contain a CameraFrame.")
-        override val rotationDegrees = 0
-        override val imageFaceRect = faceRect
-        override val faceRect = faceRect
-        override val previewSize = previewSize
-      }
-    )
-  }
+private fun FacePreviewStability.onFrame(
+  faceRect: Rect,
+  previewSize: Size,
+): Boolean {
+  return onFrame(syntheticFrame(faceRect = faceRect, previewSize = previewSize))
 }

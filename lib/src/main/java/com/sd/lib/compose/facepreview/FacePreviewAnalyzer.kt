@@ -8,14 +8,14 @@ import com.sd.lib.compose.camera.CameraFrameTransformToken
 import com.sd.lib.compose.camera.CameraPreviewState
 import com.sd.lib.facedetector.FaceDetector
 
+/** 执行单帧人脸检测、预览坐标映射、稳定性判定与稳定帧切图，会话或预览变换失效时返回 `null` */
 internal fun analyzeFrame(
   frame: CameraFrame,
   previewState: CameraPreviewState,
   faceDetector: FaceDetector,
   state: FacePreviewState,
-  analysisSnapshot: FacePreviewAnalysisSnapshot,
-  frameCoordinator: DetectedFrameCoordinator,
-  frameHandle: DetectedFrameHandle,
+  generation: Long,
+  previewSize: Size,
   isStableFrameMirrored: Boolean,
   faceImageExpansionRatio: Float,
 ): AnalyzedFaceFrame? {
@@ -31,7 +31,8 @@ internal fun analyzeFrame(
     is CameraFrame.PreviewSampled -> faceDetector.detect(frame.data, rotationDegrees)
   }
 
-  // 推理期间预览可能已经重绑，重新取矩阵以丢弃过期请求。
+  if (!state.isAnalysisActive(generation)) return null
+  // 推理期间预览可能已重绑，重新获取变换矩阵以丢弃过期帧
   val previewMatrix = previewState.createTransformToPreview(frame) ?: return null
 
   val faceCandidates = detections.map { detection ->
@@ -43,55 +44,49 @@ internal fun analyzeFrame(
     )
   }
 
-  val detectedFace = faceCandidates.firstFullyVisibleFace(analysisSnapshot.previewSize)
-  val transformChanged = frameCoordinator.updateTransform(
-    frameHandle = frameHandle,
-    token = frame.transformToken,
-    previewMatrix = previewMatrix,
-  ) ?: return null
-
+  val detectedFace = faceCandidates.firstFullyVisibleFace(previewSize)
   val analysisFrame = CameraFacePreviewAnalysisFrame(
     cameraFrame = frame,
     rotationDegrees = rotationDegrees,
     imageFaceRect = detectedFace?.rawFaceRect?.toComposeRect() ?: Rect.Zero,
     faceRect = detectedFace?.previewFaceRect?.toComposeRect() ?: Rect.Zero,
-    previewSize = analysisSnapshot.previewSize,
+    previewSize = previewSize,
   )
-  val stateResult = state.analyzeFrame(
-    snapshot = analysisSnapshot,
+  val evaluation = state.evaluateStability(
+    generation = generation,
+    transformToken = frame.transformToken,
     frame = analysisFrame,
-    resetForTransformChange = transformChanged,
   ) ?: return null
 
-  val stableFrame = if (stateResult.isStable) {
+  val stableFrame = if (evaluation.isStable) {
     val face = checkNotNull(detectedFace) {
       "Stable analysis result does not contain a detected face."
     }
-    requireStableFacePreviewFrame(
+    checkNotNull(
       frame.createFacePreviewFrame(
         faceRect = face.rawFaceRect,
         previewMatrix = previewMatrix,
         isMirrored = isStableFrameMirrored,
         faceImageExpansionRatio = faceImageExpansionRatio,
-      )
-    )
+      ),
+    ) {
+      "Failed to convert the stable camera frame to FacePreviewFrame."
+    }
   } else {
     null
   }
 
-  return createWithFailureCleanup(
-    cleanup = { stableFrame?.recycle() },
-  ) {
-    AnalyzedFaceFrame(
-      stateResult = stateResult,
-      transformToken = frame.transformToken,
-      stableFrame = stableFrame,
-    )
+  val stateResult = state.completeFrameAnalysis(evaluation)
+  if (stateResult == null) {
+    stableFrame?.recycle()
+    return null
   }
-}
 
-internal fun Throwable.isRecoverableFaceAnalysisFailure(): Boolean {
-  return this is Exception || this is OutOfMemoryError
+  return AnalyzedFaceFrame(
+    stateResult = stateResult,
+    transformToken = frame.transformToken,
+    stableFrame = stableFrame,
+  )
 }
 
 internal data class DetectedFaceCandidate(
@@ -99,36 +94,40 @@ internal data class DetectedFaceCandidate(
   val previewFaceRect: RectF,
 )
 
+/** 返回按检测顺序第一个完全位于 [previewSize] 内的候选人脸 */
 internal fun List<DetectedFaceCandidate>.firstFullyVisibleFace(
   previewSize: Size,
 ): DetectedFaceCandidate? {
   return firstOrNull { candidate -> candidate.previewFaceRect.isFullyVisibleIn(previewSize) }
 }
 
+/** 单帧分析产物，持有状态更新结果与待交付的稳定帧图片 */
 internal class AnalyzedFaceFrame(
   val stateResult: FacePreviewAnalysisResult,
   val transformToken: CameraFrameTransformToken,
   stableFrame: FacePreviewFrame?,
 ) {
+  private var _stableFrame = stableFrame
+
+  /** 转移稳定帧图片的所有权，调用后内部不再持有引用 */
+  fun takeStableFrame(): FacePreviewFrame {
+    val frame = checkNotNull(_stableFrame) {
+      "Stable analysis result does not contain a FacePreviewFrame."
+    }
+    _stableFrame = null
+    return frame
+  }
+
+  /** 回收尚未转移给外部回调的稳定帧图片 */
+  fun recycle() {
+    _stableFrame?.recycle()
+    _stableFrame = null
+  }
+
   init {
     check(!stateResult.isStable || stableFrame != null) {
       "Stable analysis result must contain a FacePreviewFrame."
     }
-  }
-
-  private var _stableFrame = stableFrame
-
-  fun takeStableFrame(): FacePreviewFrame {
-    val stableFrame = checkNotNull(_stableFrame) {
-      "Stable analysis result does not contain a FacePreviewFrame."
-    }
-    _stableFrame = null
-    return stableFrame
-  }
-
-  fun recycle() {
-    _stableFrame?.recycle()
-    _stableFrame = null
   }
 }
 

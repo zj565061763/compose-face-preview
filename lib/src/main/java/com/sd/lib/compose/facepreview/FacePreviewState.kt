@@ -11,16 +11,12 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toSize
+import com.sd.lib.compose.camera.CameraFrameTransformToken
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
 
-/**
- * 创建并记住 [FacePreviewState]。
- *
- * [stability] 作为 Compose `remember` key 发生变化时（按 `equals` 比较）会创建新的状态。
- * 稳定算法的配置依赖 Compose 状态时，调用方应先使用相同配置作为 key 记住算法实例，
- * 再传入此方法。同一个正在使用的 [FacePreviewStability] 实例不能在多个状态间共享。
- */
+/** 创建并按 [stability] 记住 [FacePreviewState]，同一个 [FacePreviewStability] 实例不能在多个状态间共享 */
 @Composable
 fun rememberFacePreviewState(
   stability: FacePreviewStability = remember { DefaultFacePreviewStability() },
@@ -28,12 +24,10 @@ fun rememberFacePreviewState(
   return remember(stability) { FacePreviewState(stability) }
 }
 
-/**
- * [FacePreviewView] 的状态。每个正在组合的 FacePreviewView 必须使用独立实例，
- * 不能在多个预览间共享；注入的 [FacePreviewStability] 也必须由此状态独占。
- */
+/** [FacePreviewView] 的状态容器，每个正在组合的预览必须使用独立实例 */
 @Stable
 class FacePreviewState(
+  /** 当前状态独占的稳定性判定算法 */
   val stability: FacePreviewStability,
 ) {
   private val _previewSize = mutableStateOf(Size.Zero)
@@ -43,160 +37,164 @@ class FacePreviewState(
 
   private val _previewSizeSnapshot = AtomicReference(Size.Zero)
   private val _analysisControl = AtomicReference(FacePreviewAnalysisControl())
-  // 单个会话只有一个分析线程，但旧会话已开始的回调可能与新会话重叠。
-  private val _analysisLease = AtomicReference<Any?>(null)
-  private var _appliedAnalysisGeneration: Long? = null
+  private val _analysisLock = ReentrantLock()
+
   private var _detectorIdentity: WeakReference<Any>? = null
   private var _hasDetectorIdentity = false
 
-  /** 预览画面的实际布局尺寸 */
-  val previewSize: State<Size>
-    get() = _previewSize
+  private var _appliedGeneration = -1L
+  private var _lastTransformToken: CameraFrameTransformToken? = null
 
-  /** 人脸矩形，未检测到完全位于预览区域内的人脸或已经达到稳定状态时为 [Rect.Zero]。 */
-  val faceRect: State<Rect>
-    get() = _faceRect
+  /** 预览区域的实际布局像素尺寸，未挂载或未完成测量时为 [Size.Zero] */
+  val previewSize: State<Size> = _previewSize
 
-  /** 人脸是否达到注入的稳定性算法要求 */
-  val isStable: State<Boolean>
-    get() = _isStable
+  /** 预览布局坐标系下的人脸框，无完全可见人脸或已达到稳定状态时为 [Rect.Zero] */
+  val faceRect: State<Rect> = _faceRect
 
-  /** 当前导致人脸分析暂停的故障，不包含相机会话故障。 */
-  val failure: State<Throwable?>
-    get() = _failure
+  /** 人脸是否已达到稳定状态 */
+  val isStable: State<Boolean> = _isStable
 
-  /**
-   * 将稳定状态重置为 `false`，使后续稳定帧可以再次触发回调。
-   *
-   * 此方法也会恢复因检测异常而暂停的帧分析。
-   * 稳定性算法会在下一分析帧到达时，在分析线程调用 `reset()`，不会跨线程访问算法内部状态。
-   */
+  /** 最近一次导致人脸分析暂停的异常，不包含相机错误 */
+  val failure: State<Throwable?> = _failure
+
+  /** 重置稳定状态并清除分析故障，使后续帧可以再次触发稳定回调 */
   @MainThread
   fun resetStability() {
     restartAnalysis()
   }
 
-  /** 清除当前人脸分析故障并重新处理后续帧；没有故障时不执行操作。 */
+  /** 清除当前分析故障并恢复后续帧检测，无故障时不执行操作 */
   @MainThread
   fun retry() {
     if (_failure.value == null) return
     restartAnalysis()
   }
 
-  /** 可在相机分析线程读取，稳定后为 `false`。 */
+  /** 当前是否允许分析新帧，稳定或故障暂停后为 `false` */
   internal val shouldDetectFace: Boolean
-    get() = _analysisControl.get().shouldDetect
+    get() {
+      return _analysisControl.get().shouldDetect
+    }
 
-  /** 判断异步回调是否仍属于当前分析 generation */
+  /** 当前分析会话版本号，重置或状态切换时递增 */
+  internal val currentAnalysisGeneration: Long
+    get() {
+      return _analysisControl.get().generation
+    }
+
+  /** 判断指定 [generation] 是否仍为当前会话 */
   internal fun isAnalysisGenerationCurrent(generation: Long): Boolean {
     return _analysisControl.get().generation == generation
   }
 
-  /** 返回当前分析 generation，用于在分析 snapshot 尚未创建时校验异步错误。 */
-  internal val currentAnalysisGeneration: Long
-    get() = _analysisControl.get().generation
-
-  /** 为一帧取得一致的分析 generation 和预览尺寸 */
-  internal fun beginAnalysisFrame(): FacePreviewAnalysisSnapshot? {
-    val lease = Any()
-    if (!_analysisLease.compareAndSet(null, lease)) return null
-
+  /** 判断指定 [generation] 是否仍处于可继续分析的活跃状态 */
+  internal fun isAnalysisActive(generation: Long): Boolean {
     val control = _analysisControl.get()
-    val previewSize = _previewSizeSnapshot.get()
-    if (
-      !control.shouldDetect ||
-      previewSize.width <= 0f ||
-      previewSize.height <= 0f
-    ) {
-      check(_analysisLease.compareAndSet(lease, null))
-      return null
-    }
+    return control.generation == generation && control.shouldDetect && !control.isPausedByError
+  }
 
-    return try {
-      FacePreviewAnalysisSnapshot(
-        generation = control.generation,
-        previewSize = previewSize,
-        lease = lease,
-      )
-    } catch (error: Throwable) {
-      check(_analysisLease.compareAndSet(lease, null))
-      throw error
+  /** 尝试获取独占分析锁并读取当前有效会话与预览尺寸，锁忙碌或无需分析时跳过本帧 */
+  internal fun <T> withAnalysisSession(
+    block: (generation: Long, previewSize: Size) -> T?,
+  ): T? {
+    if (!_analysisLock.tryLock()) return null
+    try {
+      val control = _analysisControl.get()
+      val previewSize = _previewSizeSnapshot.get()
+      if (!control.shouldDetect || control.isPausedByError || previewSize.width <= 0f || previewSize.height <= 0f) {
+        return null
+      }
+      return block(control.generation, previewSize)
+    } finally {
+      _analysisLock.unlock()
     }
   }
 
-  /** 结束分析帧并允许当前或新相机会话处理下一帧 */
-  internal fun endAnalysisFrame(snapshot: FacePreviewAnalysisSnapshot) {
-    check(_analysisLease.compareAndSet(snapshot.lease, null)) {
-      "Face preview analysis frame was already ended."
-    }
-  }
-
-  /** 在相机分析线程串行调用稳定性算法 */
-  internal fun analyzeFrame(
-    snapshot: FacePreviewAnalysisSnapshot,
+  /** 在分析锁内更新稳定性状态，会话切换或预览变换变化时先调用 [FacePreviewStability.reset] */
+  internal fun evaluateStability(
+    generation: Long,
+    transformToken: CameraFrameTransformToken?,
     frame: FacePreviewAnalysisFrame,
-    resetForTransformChange: Boolean,
-  ): FacePreviewAnalysisResult? {
-    val before = _analysisControl.get()
-    if (
-      before.generation != snapshot.generation ||
-      !before.shouldDetect ||
-      before.isPausedByError
-    ) {
-      return null
-    }
+  ): FacePreviewStabilityEvaluation? {
+    if (!isAnalysisActive(generation)) return null
 
-    resetStabilityIfNeeded(snapshot.generation, resetForTransformChange)
+    val previousToken = _lastTransformToken
+    val transformChanged = previousToken != null &&
+      transformToken != null &&
+      !previousToken.isSameTransform(transformToken)
+    if (_appliedGeneration != generation || transformChanged) {
+      stability.reset()
+      _appliedGeneration = generation
+    }
+    _lastTransformToken = transformToken
 
     val stabilityReached = stability.onFrame(frame)
-    val after = _analysisControl.get()
-    if (
-      after.generation != snapshot.generation ||
-      !after.shouldDetect ||
-      after.isPausedByError
-    ) {
-      return null
-    }
+    val defaultSnapshot = (stability as? DefaultFacePreviewStability)?.consumePendingSnapshot()
+    if (!isAnalysisActive(generation)) return null
 
     val isStable = !frame.faceRect.isEmpty && stabilityReached
-    if (isStable) {
-      val stopped = after.copy(shouldDetect = false)
-      if (!_analysisControl.compareAndSet(after, stopped)) return null
-    }
-    return FacePreviewAnalysisResult(
-      generation = snapshot.generation,
+    return FacePreviewStabilityEvaluation(
+      generation = generation,
       faceRect = frame.faceRect,
       isStable = isStable,
+      defaultStabilitySnapshot = defaultSnapshot,
     )
   }
 
-  /** 恢复当前帧在结果发布前停止的检测；仅持有该帧 lease 时生效。 */
-  internal fun recoverAfterAnalysisFailure(snapshot: FacePreviewAnalysisSnapshot) {
+  /** 提交单帧分析结果，达到稳定时原子停止当前会话的后续检测 */
+  internal fun completeFrameAnalysis(
+    evaluation: FacePreviewStabilityEvaluation,
+  ): FacePreviewAnalysisResult? {
     while (true) {
-      if (_analysisLease.get() !== snapshot.lease) return
-
       val current = _analysisControl.get()
-      if (
-        current.generation != snapshot.generation ||
-        current.shouldDetect ||
-        current.isPausedByError
-      ) {
-        return
+      if (current.generation != evaluation.generation || !current.shouldDetect || current.isPausedByError) {
+        return null
       }
-
-      if (_analysisControl.compareAndSet(current, current.copy(shouldDetect = true))) return
+      if (!evaluation.isStable) {
+        return FacePreviewAnalysisResult(
+          generation = evaluation.generation,
+          faceRect = evaluation.faceRect,
+          isStable = false,
+          defaultStabilitySnapshot = evaluation.defaultStabilitySnapshot,
+        )
+      }
+      val stopped = current.copy(shouldDetect = false)
+      if (_analysisControl.compareAndSet(current, stopped)) {
+        return FacePreviewAnalysisResult(
+          generation = evaluation.generation,
+          faceRect = evaluation.faceRect,
+          isStable = true,
+          defaultStabilitySnapshot = evaluation.defaultStabilitySnapshot,
+        )
+      }
     }
   }
 
-  /** 在主线程发布已经完成的分析结果；generation 过期时返回 `false`。 */
+  /** 分析线程出错后立即暂停当前会话，避免主线程处理前重复报错 */
+  internal fun pauseForAnalysisError(generation: Long): Boolean {
+    while (true) {
+      val current = _analysisControl.get()
+      if (current.generation != generation || !current.shouldDetect || current.isPausedByError) {
+        return false
+      }
+      if (_analysisControl.compareAndSet(current, current.copy(shouldDetect = false))) {
+        return true
+      }
+    }
+  }
+
+  /** 在主线程发布分析结果，会话已过期时丢弃并返回 `false` */
   internal fun publishAnalysisResult(result: FacePreviewAnalysisResult): Boolean {
     if (_analysisControl.get().generation != result.generation) return false
     _faceRect.value = if (result.isStable) Rect.Zero else result.faceRect
     _isStable.value = result.isStable
+    if (stability is DefaultFacePreviewStability && result.defaultStabilitySnapshot != null) {
+      stability.publishSnapshot(result.defaultStabilitySnapshot)
+    }
     return true
   }
 
-  /** 清空尚未完成的稳定性累计；已经交付的稳定状态保持不变。 */
+  /** 重置未完成的跟踪进度，已稳定的结果保持不变 */
   internal fun resetTracking() {
     if (_isStable.value) return
 
@@ -206,17 +204,19 @@ class FacePreviewState(
       isPausedByError = current.isPausedByError,
     )
     _faceRect.value = Rect.Zero
+    clearPublishedStabilityState()
   }
 
-  /** 检测异常后暂停后续帧，等待显式重置或检测器配置变化。 */
+  /** 记录分析异常并暂停检测，等待显式重试、重置或更换检测器 */
   internal fun stopDetectionAfterError(error: Throwable) {
     updateAnalysisControl(shouldDetect = false, isPausedByError = true)
     _failure.value = error
     _faceRect.value = Rect.Zero
     _isStable.value = false
+    clearPublishedStabilityState()
   }
 
-  /** 更新检测器身份；返回实例是否变化，并在变化时解除异常暂停、重新开始跟踪。 */
+  /** 记录检测器实例并在实例更换时清除分析故障、恢复未稳定的检测 */
   internal fun updateDetectorIdentity(detector: Any): Boolean {
     val previousDetector = _detectorIdentity?.get()
     if (_hasDetectorIdentity && previousDetector === detector) return false
@@ -230,16 +230,25 @@ class FacePreviewState(
     if (!_isStable.value) {
       updateAnalysisControl(shouldDetect = true, isPausedByError = false)
       _faceRect.value = Rect.Zero
+      clearPublishedStabilityState()
     }
     return true
   }
 
+  /** 同步更新分析线程快照与 Compose 预览尺寸状态 */
   internal fun updatePreviewSize(size: IntSize) {
     val previewSize = size.toSize()
     _previewSizeSnapshot.set(previewSize)
     _previewSize.value = previewSize
   }
 
+  /** 预览离开组合时清零尺寸并重置未完成的跟踪状态 */
+  internal fun onPreviewDisposed() {
+    updatePreviewSize(IntSize.Zero)
+    resetTracking()
+  }
+
+  /** 递增会话版本号并更新检测控制状态 */
   private fun updateAnalysisControl(
     shouldDetect: Boolean,
     isPausedByError: Boolean,
@@ -255,71 +264,26 @@ class FacePreviewState(
     }
   }
 
+  /** 开启新一轮分析会话并清空已发布的人脸框、稳定状态和故障 */
   private fun restartAnalysis() {
     updateAnalysisControl(shouldDetect = true, isPausedByError = false)
     _failure.value = null
+    _faceRect.value = Rect.Zero
     _isStable.value = false
+    clearPublishedStabilityState()
   }
 
-  private fun resetStabilityIfNeeded(
-    generation: Long,
-    force: Boolean = false,
-  ) {
-    if (_appliedAnalysisGeneration == generation && !force) return
-    stability.reset()
-    _appliedAnalysisGeneration = generation
-  }
-}
-
-/** 在持有独占分析 lease 时执行 [block]，发生任何异常也会释放 lease。 */
-internal inline fun FacePreviewState.withAnalysisFrameLease(
-  block: (FacePreviewAnalysisSnapshot) -> Unit,
-) {
-  val snapshot = beginAnalysisFrame() ?: return
-  var blockFailure: Throwable? = null
-  try {
-    block(snapshot)
-  } catch (error: Throwable) {
-    blockFailure = error
-    throw error
-  } finally {
-    try {
-      endAnalysisFrame(snapshot)
-    } catch (releaseError: Throwable) {
-      val failure = blockFailure ?: throw releaseError
-      if (failure !== releaseError) failure.addSuppressed(releaseError)
+  /** 清空默认稳定性算法已发布的静止与取景状态 */
+  private fun clearPublishedStabilityState() {
+    if (stability is DefaultFacePreviewStability) {
+      stability.clearPublishedState()
     }
   }
-}
 
-/** 统一处理 lease 获取、分析和释放异常；分析异常在仍持有 lease 时恢复并报告。 */
-internal inline fun FacePreviewState.runAnalysisFrameWithLease(
-  initialAnalysisGeneration: Long,
-  onFailure: (analysisGeneration: Long, error: Throwable) -> Unit,
-  block: (FacePreviewAnalysisSnapshot) -> Unit,
-) {
-  var analysisGeneration = initialAnalysisGeneration
-  var reportedBlockFailure: Throwable? = null
-  var isReportingBlockFailure = false
-  try {
-    withAnalysisFrameLease { snapshot ->
-      analysisGeneration = snapshot.generation
-      try {
-        block(snapshot)
-      } catch (error: Throwable) {
-        recoverAfterAnalysisFailure(snapshot)
-        isReportingBlockFailure = true
-        onFailure(analysisGeneration, error)
-        reportedBlockFailure = error
-        isReportingBlockFailure = false
-        // 让 withAnalysisFrameLease 把随后发生的释放失败附加到已经上报的原始异常。
-        throw error
-      }
+  init {
+    if (stability is DefaultFacePreviewStability) {
+      stability.attachToPreviewState()
     }
-  } catch (error: Throwable) {
-    if (isReportingBlockFailure) throw error
-    if (reportedBlockFailure === error) return
-    onFailure(analysisGeneration, error)
   }
 }
 
@@ -329,32 +293,34 @@ private data class FacePreviewAnalysisControl(
   val isPausedByError: Boolean = false,
 )
 
-internal data class FacePreviewAnalysisSnapshot(
+internal data class FacePreviewStabilityEvaluation(
   val generation: Long,
-  val previewSize: Size,
-  internal val lease: Any,
+  val faceRect: Rect,
+  val isStable: Boolean,
+  val defaultStabilitySnapshot: DefaultStabilitySnapshot?,
 )
 
 internal data class FacePreviewAnalysisResult(
   val generation: Long,
   val faceRect: Rect,
   val isStable: Boolean,
+  val defaultStabilitySnapshot: DefaultStabilitySnapshot? = null,
 )
 
+/** 判断非空有限矩形是否完全位于有效预览尺寸边界内 */
 internal fun RectF.isFullyVisibleIn(size: Size): Boolean {
-  if (
-    right <= left ||
-    bottom <= top ||
-    !left.isFinite() ||
-    !top.isFinite() ||
-    !right.isFinite() ||
-    !bottom.isFinite() ||
-    !size.width.isFinite() ||
-    !size.height.isFinite() ||
-    size.width <= 0f ||
-    size.height <= 0f
-  ) {
-    return false
-  }
-  return left >= 0f && top >= 0f && right <= size.width && bottom <= size.height
+  return right > left &&
+    bottom > top &&
+    left.isFinite() &&
+    top.isFinite() &&
+    right.isFinite() &&
+    bottom.isFinite() &&
+    size.width.isFinite() &&
+    size.height.isFinite() &&
+    size.width > 0f &&
+    size.height > 0f &&
+    left >= 0f &&
+    top >= 0f &&
+    right <= size.width &&
+    bottom <= size.height
 }

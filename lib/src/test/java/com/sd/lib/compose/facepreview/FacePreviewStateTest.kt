@@ -4,11 +4,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.IntSize
 import com.google.common.truth.Truth.assertThat
+import com.sd.lib.compose.camera.CameraFrameTransformToken
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -110,11 +110,43 @@ class FacePreviewStateTest {
   }
 
   @Test
+  fun withAnalysisSession_withoutPreviewSizeOrWhileLocked_returnsNull() {
+    val state = stateWithResult(false)
+    assertThat(state.withAnalysisSession { _, _ -> "ran" }).isNull()
+
+    state.updatePreviewSize(IntSize(100, 100))
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      val firstCall = executor.submit<String?> {
+        state.withAnalysisSession { _, _ ->
+          entered.countDown()
+          check(release.await(5, TimeUnit.SECONDS))
+          "first"
+        }
+      }
+      assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue()
+
+      assertThat(state.withAnalysisSession { _, _ -> "second" }).isNull()
+
+      release.countDown()
+      assertThat(firstCall.get(5, TimeUnit.SECONDS)).isEqualTo("first")
+      assertThat(state.withAnalysisSession { _, _ -> "third" }).isEqualTo("third")
+    } finally {
+      release.countDown()
+      executor.shutdownNow()
+    }
+  }
+
+  @Test
   fun resetTracking_clearsUiImmediatelyAndResetsAlgorithmOnNextFrame() {
     var resetCount = 0
     val state = FacePreviewState(
       stability = object : FacePreviewStability {
-        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean = false
+        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean {
+          return false
+        }
 
         override fun reset() {
           resetCount++
@@ -139,7 +171,9 @@ class FacePreviewStateTest {
     var resetCount = 0
     val state = FacePreviewState(
       stability = object : FacePreviewStability {
-        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean = true
+        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean {
+          return true
+        }
 
         override fun reset() {
           resetCount++
@@ -164,7 +198,7 @@ class FacePreviewStateTest {
       state.processFrame(
         faceRect = Rect(10f, 20f, 30f, 40f),
         publish = false,
-      )
+      ),
     )
     assertThat(state.shouldDetectFace).isFalse()
     assertThat(state.isStable.value).isFalse()
@@ -205,7 +239,7 @@ class FacePreviewStateTest {
       state.processFrame(
         faceRect = Rect(10f, 20f, 30f, 40f),
         publish = false,
-      )
+      ),
     )
 
     state.stopDetectionAfterError(expected)
@@ -220,17 +254,101 @@ class FacePreviewStateTest {
   }
 
   @Test
-  fun stopDetectionAfterError_replacesStableStateWithFailure() {
-    val state = stateWithResult(true)
-    val expected = IllegalStateException("expected")
+  fun pauseForAnalysisError_blocksSubsequentFramesUntilHandledOrGenerationChanges() {
+    val state = stateWithResult(false)
     state.updatePreviewSize(IntSize(100, 100))
-    state.processFrame(Rect(10f, 20f, 30f, 40f))
+    val generation = state.currentAnalysisGeneration
 
-    state.stopDetectionAfterError(expected)
-
-    assertThat(state.isStable.value).isFalse()
-    assertThat(state.failure.value).isSameInstanceAs(expected)
+    assertThat(state.pauseForAnalysisError(generation)).isTrue()
+    assertThat(state.pauseForAnalysisError(generation)).isFalse()
     assertThat(state.shouldDetectFace).isFalse()
+    assertThat(state.withAnalysisSession { _, _ -> "blocked" }).isNull()
+
+    state.resetTracking()
+    assertThat(state.shouldDetectFace).isTrue()
+    assertThat(state.withAnalysisSession { _, _ -> "resumed" }).isEqualTo("resumed")
+  }
+
+  @Test
+  fun evaluateStability_beforeCompleteFrameAnalysis_keepsShouldDetectTrueOnFailure() {
+    val state = stateWithResult(true)
+    state.updatePreviewSize(IntSize(100, 100))
+
+    val evaluation = state.withAnalysisSession { generation, previewSize ->
+      state.evaluateStability(
+        generation = generation,
+        transformToken = null,
+        frame = syntheticFrame(Rect(10f, 20f, 30f, 40f), previewSize),
+      )
+    }
+
+    assertThat(evaluation?.isStable).isTrue()
+    assertThat(state.shouldDetectFace).isTrue()
+  }
+
+  @Test
+  fun defaultStability_attachedToState_defersUiUpdateUntilPublishAndClearsImmediatelyOnMainThread() {
+    val stability = DefaultFacePreviewStability(
+      sizeRatio = 0.5f,
+      requiredStableDurationMillis = 0L,
+    )
+    val state = FacePreviewState(stability)
+    state.updatePreviewSize(IntSize(100, 100))
+
+    val unpublishedResult = checkNotNull(
+      state.processFrame(
+        faceRect = Rect(35f, 35f, 65f, 65f),
+        publish = false,
+      ),
+    )
+    assertThat(stability.isStill.value).isFalse()
+    assertThat(stability.currentFramingStatus.value).isNull()
+
+    check(state.publishAnalysisResult(unpublishedResult))
+    assertThat(stability.isStill.value).isTrue()
+    assertThat(stability.currentFramingStatus.value).isEqualTo(FacePreviewFramingStatus.FaceTooSmall)
+
+    state.resetTracking()
+    assertThat(stability.isStill.value).isFalse()
+    assertThat(stability.currentFramingStatus.value).isNull()
+
+    state.processFrame(faceRect = Rect(35f, 35f, 65f, 65f))
+    assertThat(stability.currentFramingStatus.value).isEqualTo(FacePreviewFramingStatus.FaceTooSmall)
+
+    state.stopDetectionAfterError(IllegalStateException("failed"))
+    assertThat(stability.isStill.value).isFalse()
+    assertThat(stability.currentFramingStatus.value).isNull()
+
+    state.resetStability()
+    state.processFrame(faceRect = Rect(20f, 20f, 80f, 80f))
+    assertThat(state.isStable.value).isTrue()
+    assertThat(stability.isStill.value).isTrue()
+    assertThat(stability.currentFramingStatus.value).isEqualTo(FacePreviewFramingStatus.FaceSuitable)
+
+    state.resetStability()
+    assertThat(stability.isStill.value).isFalse()
+    assertThat(stability.currentFramingStatus.value).isNull()
+  }
+
+  @Test
+  fun onPreviewDisposed_resetsPreviewSizeToZeroAndClearsUnfinishedTracking() {
+    val stability = DefaultFacePreviewStability(
+      sizeRatio = 0.5f,
+      requiredStableDurationMillis = 0L,
+    )
+    val state = FacePreviewState(stability)
+    state.updatePreviewSize(IntSize(100, 100))
+    state.processFrame(Rect(35f, 35f, 65f, 65f))
+    assertThat(state.previewSize.value).isEqualTo(Size(100f, 100f))
+    assertThat(state.faceRect.value).isNotEqualTo(Rect.Zero)
+    assertThat(stability.currentFramingStatus.value).isEqualTo(FacePreviewFramingStatus.FaceTooSmall)
+
+    state.onPreviewDisposed()
+
+    assertThat(state.previewSize.value).isEqualTo(Size.Zero)
+    assertThat(state.faceRect.value).isEqualTo(Rect.Zero)
+    assertThat(stability.isStill.value).isFalse()
+    assertThat(stability.currentFramingStatus.value).isNull()
   }
 
   @Test
@@ -239,7 +357,9 @@ class FacePreviewStateTest {
     val expected = IllegalStateException("expected")
     val state = FacePreviewState(
       stability = object : FacePreviewStability {
-        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean = false
+        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean {
+          return false
+        }
 
         override fun reset() {
           resetCount++
@@ -264,7 +384,9 @@ class FacePreviewStateTest {
     val expected = IllegalStateException("expected")
     val state = FacePreviewState(
       stability = object : FacePreviewStability {
-        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean = false
+        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean {
+          return false
+        }
 
         override fun reset() {
           resetCount++
@@ -302,7 +424,9 @@ class FacePreviewStateTest {
     val expected = IllegalStateException("expected")
     val state = FacePreviewState(
       stability = object : FacePreviewStability {
-        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean = false
+        override fun onFrame(frame: FacePreviewAnalysisFrame): Boolean {
+          return false
+        }
 
         override fun reset() {
           resetCount++
@@ -339,47 +463,7 @@ class FacePreviewStateTest {
   }
 
   @Test
-  fun updateFaceDetectorIdentity_frameStabilizesDuringInvalidation_resumesDetection() {
-    val state = stateWithResult(true)
-    state.updatePreviewSize(IntSize(100, 100))
-    val coordinator = DetectedFrameCoordinator(Executor(Runnable::run))
-    val firstDetector = Any()
-    updateFaceDetectorIdentity(
-      state = state,
-      detector = firstDetector,
-      frameCoordinator = coordinator,
-      invalidateFrames = coordinator::invalidate,
-    )
-    var staleResult: FacePreviewAnalysisResult? = null
-
-    updateFaceDetectorIdentity(
-      state = state,
-      detector = Any(),
-      frameCoordinator = coordinator,
-      invalidateFrames = {
-        val snapshot = checkNotNull(state.beginAnalysisFrame())
-        coordinator.invalidate()
-        staleResult = try {
-          state.analyzeFrame(
-            snapshot = snapshot,
-            frame = syntheticFrame(Rect(10f, 20f, 30f, 40f), snapshot.previewSize),
-            resetForTransformChange = false,
-          )
-        } finally {
-          state.endAnalysisFrame(snapshot)
-        }
-        assertThat(staleResult?.isStable).isTrue()
-        assertThat(state.shouldDetectFace).isFalse()
-      },
-    )
-
-    assertThat(state.shouldDetectFace).isTrue()
-    assertThat(state.isStable.value).isFalse()
-    assertThat(state.publishAnalysisResult(checkNotNull(staleResult))).isFalse()
-  }
-
-  @Test
-  fun analyzeFrame_transformChangeResetsBeforeCurrentFrame() {
+  fun evaluateStability_transformTokenChangeResetsBeforeCurrentFrame() {
     val events = mutableListOf<String>()
     val state = FacePreviewState(
       stability = object : FacePreviewStability {
@@ -394,41 +478,14 @@ class FacePreviewStateTest {
       },
     )
     state.updatePreviewSize(IntSize(100, 100))
-    state.processFrame(Rect(10f, 20f, 30f, 40f))
+    val firstToken = newTransformToken()
+    val secondToken = newTransformToken()
 
-    state.processFrame(
-      faceRect = Rect(10f, 20f, 30f, 40f),
-      resetForTransformChange = true,
-    )
+    state.processFrame(Rect(10f, 20f, 30f, 40f), transformToken = firstToken)
+    state.processFrame(Rect(10f, 20f, 30f, 40f), transformToken = firstToken)
+    state.processFrame(Rect(10f, 20f, 30f, 40f), transformToken = secondToken)
 
-    assertThat(events).containsExactly("reset", "frame", "reset", "frame").inOrder()
-  }
-
-  @Test
-  fun analyzeFrame_snapshotInvalidatedBeforeAnalysisDoesNotInvokeStability() {
-    var onFrameCount = 0
-    val state = FacePreviewState(
-      stability = statelessStability {
-        onFrameCount++
-        false
-      },
-    )
-    state.updatePreviewSize(IntSize(100, 100))
-    val snapshot = checkNotNull(state.beginAnalysisFrame())
-    state.resetTracking()
-
-    val result = try {
-      state.analyzeFrame(
-        snapshot = snapshot,
-        frame = syntheticFrame(Rect(10f, 20f, 30f, 40f), snapshot.previewSize),
-        resetForTransformChange = false,
-      )
-    } finally {
-      state.endAnalysisFrame(snapshot)
-    }
-
-    assertThat(result).isNull()
-    assertThat(onFrameCount).isEqualTo(0)
+    assertThat(events).containsExactly("reset", "frame", "frame", "reset", "frame").inOrder()
   }
 
   @Test
@@ -456,38 +513,25 @@ class FacePreviewStateTest {
     val executor = Executors.newSingleThreadExecutor()
 
     try {
-      val firstSnapshot = checkNotNull(state.beginAnalysisFrame())
       val firstResult = executor.submit<FacePreviewAnalysisResult?> {
-        try {
-          state.analyzeFrame(
-            snapshot = firstSnapshot,
-            frame = syntheticFrame(Rect(10f, 20f, 30f, 40f), firstSnapshot.previewSize),
-            resetForTransformChange = false,
-          )
-        } finally {
-          state.endAnalysisFrame(firstSnapshot)
-        }
+        state.processFrame(
+          faceRect = Rect(10f, 20f, 30f, 40f),
+          publish = false,
+        )
       }
       assertThat(frameEntered.await(5, TimeUnit.SECONDS)).isTrue()
 
       state.resetStability()
-      assertThat(state.beginAnalysisFrame()).isNull()
       releaseFrame.countDown()
 
       assertThat(firstResult.get(5, TimeUnit.SECONDS)).isNull()
       assertThat(resetCount).isEqualTo(1)
 
-      val secondSnapshot = checkNotNull(state.beginAnalysisFrame())
       val secondResult = executor.submit<FacePreviewAnalysisResult?> {
-        try {
-          state.analyzeFrame(
-            snapshot = secondSnapshot,
-            frame = syntheticFrame(Rect(10f, 20f, 30f, 40f), secondSnapshot.previewSize),
-            resetForTransformChange = false,
-          )
-        } finally {
-          state.endAnalysisFrame(secondSnapshot)
-        }
+        state.processFrame(
+          faceRect = Rect(10f, 20f, 30f, 40f),
+          publish = false,
+        )
       }.get(5, TimeUnit.SECONDS)
 
       assertThat(secondResult?.isStable).isTrue()
@@ -499,28 +543,26 @@ class FacePreviewStateTest {
       executor.shutdownNow()
     }
   }
-
-  private fun FacePreviewState.processFrame(
-    faceRect: Rect,
-    imageFaceRect: Rect = faceRect,
-    resetForTransformChange: Boolean = false,
-    publish: Boolean = true,
-  ): FacePreviewAnalysisResult? {
-    val snapshot = beginAnalysisFrame() ?: return null
-    return try {
-      val result = analyzeFrame(
-        snapshot = snapshot,
-        frame = syntheticFrame(faceRect, snapshot.previewSize, imageFaceRect),
-        resetForTransformChange = resetForTransformChange,
-      ) ?: return null
-      if (publish) check(publishAnalysisResult(result))
-      result
-    } finally {
-      endAnalysisFrame(snapshot)
-    }
-  }
-
-  private data class EqualDetectorIdentity(
-    val value: Int,
-  )
 }
+
+private fun FacePreviewState.processFrame(
+  faceRect: Rect,
+  imageFaceRect: Rect = faceRect,
+  transformToken: CameraFrameTransformToken? = null,
+  publish: Boolean = true,
+): FacePreviewAnalysisResult? {
+  return withAnalysisSession { generation, previewSize ->
+    val evaluation = evaluateStability(
+      generation = generation,
+      transformToken = transformToken,
+      frame = syntheticFrame(faceRect, previewSize, imageFaceRect),
+    ) ?: return@withAnalysisSession null
+    val result = completeFrameAnalysis(evaluation) ?: return@withAnalysisSession null
+    if (publish) check(publishAnalysisResult(result))
+    result
+  }
+}
+
+private data class EqualDetectorIdentity(
+  val value: Int,
+)
