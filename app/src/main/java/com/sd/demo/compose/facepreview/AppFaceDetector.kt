@@ -27,7 +27,7 @@ object AppFaceDetector : FaceDetector {
     return _detector.detect(nv21, width, height, rotationDegrees)
   }
 
-  override fun close() {
-    logMsg { "close ignored" }
+  override fun release() {
+    logMsg { "release ignored" }
   }
 }
