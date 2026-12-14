@@ -387,6 +387,90 @@ class FacePreviewBitmapTest {
       source.recycle()
     }
   }
+
+  @Test
+  fun createFacePreviewFrame_unmirroredMatrixWithMirrorEnabled_mirrorsWholeAndFaceImages() {
+    val source = bitmap(
+      width = 3,
+      colors = intArrayOf(Color.RED, Color.GREEN, Color.BLUE),
+    )
+    val previewMatrix = Matrix().apply {
+      setValues(
+        floatArrayOf(
+          2f, 0f, 100f,
+          0f, 3f, 200f,
+          0f, 0f, 1f,
+        ),
+      )
+    }
+
+    val frame = source.createFacePreviewFrame(
+      faceRect = RectF(1f, 0f, 3f, 1f),
+      previewMatrix = previewMatrix,
+      isMirrored = true,
+      faceImageExpansionRatio = 0f,
+    )
+
+    checkNotNull(frame)
+    try {
+      assertThat(frame.image.pixels()).asList().containsExactly(
+        Color.BLUE, Color.GREEN, Color.RED,
+      ).inOrder()
+      assertThat(frame.faceImage.pixels()).asList().containsExactly(
+        Color.BLUE, Color.GREEN,
+      ).inOrder()
+    } finally {
+      frame.recycle()
+      source.recycle()
+    }
+  }
+
+  @Test
+  fun createFacePreviewFrame_unmirroredQuarterTurnWithMirrorEnabled_appliesRotationAndMirror() {
+    val source = bitmap(
+      width = 2,
+      colors = intArrayOf(
+        Color.RED, Color.GREEN,
+        Color.BLUE, Color.CYAN,
+        Color.MAGENTA, Color.YELLOW,
+      ),
+    )
+    val previewMatrix = Matrix().apply {
+      setValues(
+        floatArrayOf(
+          0f, -2f, 100f,
+          3f, 0f, 200f,
+          0f, 0f, 1f,
+        ),
+      )
+    }
+
+    val frame = source.createFacePreviewFrame(
+      faceRect = RectF(0f, 1f, 2f, 3f),
+      previewMatrix = previewMatrix,
+      isMirrored = true,
+      faceImageExpansionRatio = 0f,
+    )
+
+    checkNotNull(frame)
+    try {
+      assertThat(frame.image.width).isEqualTo(3)
+      assertThat(frame.image.height).isEqualTo(2)
+      assertThat(frame.image.pixels()).asList().containsExactly(
+        Color.RED, Color.BLUE, Color.MAGENTA,
+        Color.GREEN, Color.CYAN, Color.YELLOW,
+      ).inOrder()
+      assertThat(frame.faceImage.width).isEqualTo(2)
+      assertThat(frame.faceImage.height).isEqualTo(2)
+      assertThat(frame.faceImage.pixels()).asList().containsExactly(
+        Color.BLUE, Color.MAGENTA,
+        Color.CYAN, Color.YELLOW,
+      ).inOrder()
+    } finally {
+      frame.recycle()
+      source.recycle()
+    }
+  }
 }
 
 private fun bitmap(width: Int, colors: IntArray): Bitmap {

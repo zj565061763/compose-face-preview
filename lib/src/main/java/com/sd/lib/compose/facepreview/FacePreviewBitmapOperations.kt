@@ -158,7 +158,7 @@ private fun RectF.expandByRatio(ratio: Float): RectF {
   )
 }
 
-/** 从预览矩阵中保留旋转和可选镜像，去掉预览容器引入的缩放和位移 */
+/** 从预览矩阵中提取旋转并按 [isMirrored] 应用水平镜像，去掉预览容器引入的缩放和位移 */
 private fun createPreviewOrientationMatrix(
   matrix: Matrix,
   isMirrored: Boolean,
@@ -179,7 +179,8 @@ private fun createPreviewOrientationMatrix(
   val normalizedSkewY = values[Matrix.MSKEW_Y] / scaleX
   val normalizedScaleY = values[Matrix.MSCALE_Y] / scaleY
   val determinant = normalizedScaleX * normalizedScaleY - normalizedSkewX * normalizedSkewY
-  val outputScaleX = if (!isMirrored && determinant < 0f) -1f else 1f
+  val isMatrixMirrored = determinant < 0f
+  val outputScaleX = if (isMatrixMirrored != isMirrored) -1f else 1f
 
   return Matrix().apply {
     setValues(
