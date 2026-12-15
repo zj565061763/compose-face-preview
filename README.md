@@ -3,6 +3,14 @@
 
 # Gradle
 
+需添加 JitPack 仓库以解析传递依赖：
+
+```kotlin
+repositories {
+  maven("https://jitpack.io")
+}
+```
+
 ```kotlin
 // Maven Central
 implementation("io.github.zj565061763.android:compose-face-preview:$version")
