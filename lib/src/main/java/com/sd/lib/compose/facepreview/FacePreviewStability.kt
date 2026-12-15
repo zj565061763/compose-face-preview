@@ -50,6 +50,7 @@ class DefaultFacePreviewStability internal constructor(
   requiredStableDurationMillis: Long = DEFAULT_REQUIRED_STABLE_DURATION_MILLIS,
   maxCenterMovementRatio: Float = DEFAULT_MAX_CENTER_MOVEMENT_RATIO,
   maxSizeChangeRatio: Float = DEFAULT_MAX_SIZE_CHANGE_RATIO,
+  /** 判定稳定时是否要求相机已合焦，不支持对焦时直接放行 */
   val requireFocused: Boolean = DEFAULT_REQUIRE_FOCUSED,
   timeSourceMillis: () -> Long,
 ) : FacePreviewStability {
