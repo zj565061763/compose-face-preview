@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import com.sd.lib.compose.camera.CameraFocusState
 import kotlin.math.abs
 
 /**
@@ -38,7 +39,7 @@ enum class FacePreviewFramingStatus {
   FaceSuitable,
 }
 
-/** 基于人脸尺寸、预览边距和持续静止条件判断稳定性的默认实现，人脸先静止后才计算 [currentFramingStatus] */
+/** 基于人脸尺寸、预览边距、持续静止条件及可选对焦状态判断稳定性的默认实现，人脸先静止后才计算 [currentFramingStatus] */
 class DefaultFacePreviewStability internal constructor(
   /** 人脸框宽高占预览宽高比例中较大值的最小阈值 */
   val sizeRatio: Float = DEFAULT_SIZE_RATIO,
@@ -49,6 +50,7 @@ class DefaultFacePreviewStability internal constructor(
   requiredStableDurationMillis: Long = DEFAULT_REQUIRED_STABLE_DURATION_MILLIS,
   maxCenterMovementRatio: Float = DEFAULT_MAX_CENTER_MOVEMENT_RATIO,
   maxSizeChangeRatio: Float = DEFAULT_MAX_SIZE_CHANGE_RATIO,
+  val requireFocused: Boolean = DEFAULT_REQUIRE_FOCUSED,
   timeSourceMillis: () -> Long,
 ) : FacePreviewStability {
 
@@ -61,6 +63,7 @@ class DefaultFacePreviewStability internal constructor(
    * @param requiredStableDurationMillis 判定人脸静止所需的持续时长（毫秒），默认 `300L`
    * @param maxCenterMovementRatio 相对静止锚点框宽高允许的中心点最大偏移比例，默认 `0.1f`
    * @param maxSizeChangeRatio 相对静止锚点框宽高允许的尺寸最大变化比例，默认 `0.1f`
+   * @param requireFocused 判定稳定时是否要求相机处于 [CameraFocusState.Focused] 状态，默认 `false`
    */
   constructor(
     sizeRatio: Float = DEFAULT_SIZE_RATIO,
@@ -69,6 +72,7 @@ class DefaultFacePreviewStability internal constructor(
     requiredStableDurationMillis: Long = DEFAULT_REQUIRED_STABLE_DURATION_MILLIS,
     maxCenterMovementRatio: Float = DEFAULT_MAX_CENTER_MOVEMENT_RATIO,
     maxSizeChangeRatio: Float = DEFAULT_MAX_SIZE_CHANGE_RATIO,
+    requireFocused: Boolean = DEFAULT_REQUIRE_FOCUSED,
   ) : this(
     sizeRatio = sizeRatio,
     horizontalMarginRatio = horizontalMarginRatio,
@@ -76,6 +80,7 @@ class DefaultFacePreviewStability internal constructor(
     requiredStableDurationMillis = requiredStableDurationMillis,
     maxCenterMovementRatio = maxCenterMovementRatio,
     maxSizeChangeRatio = maxSizeChangeRatio,
+    requireFocused = requireFocused,
     timeSourceMillis = ::monotonicTimeMillis,
   )
 
@@ -132,8 +137,11 @@ class DefaultFacePreviewStability internal constructor(
       publishSnapshot(snapshot)
     }
 
+    val isFocusSatisfied = !requireFocused ||
+      frame.cameraFrame.focusState == CameraFocusState.Focused
     return calculatedIsStill &&
-      calculatedFramingStatus == FacePreviewFramingStatus.FaceSuitable
+      calculatedFramingStatus == FacePreviewFramingStatus.FaceSuitable &&
+      isFocusSatisfied
   }
 
   override fun reset() {
@@ -270,6 +278,9 @@ private const val DEFAULT_MAX_CENTER_MOVEMENT_RATIO = 0.1f
 
 /** 默认尺寸最大变化比例阈值 */
 private const val DEFAULT_MAX_SIZE_CHANGE_RATIO = 0.1f
+
+/** 默认是否要求相机已合焦后才判定稳定 */
+private const val DEFAULT_REQUIRE_FOCUSED = false
 
 /** 计算人脸框宽高占预览宽高的比例，输入无效时返回 `null` */
 internal fun calculateSizeRatio(

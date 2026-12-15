@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.IntSize
 import com.google.common.truth.Truth.assertThat
+import com.sd.lib.compose.camera.CameraFocusState
 import com.sd.lib.compose.camera.CameraFrameTransformToken
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,11 +31,14 @@ class FacePreviewStateTest {
     state.processFrame(
       faceRect = faceRect,
       imageFaceRect = imageFaceRect,
+      focusState = CameraFocusState.Focused,
     )
 
-    assertThat(receivedFrame?.imageFaceRect).isEqualTo(imageFaceRect)
-    assertThat(receivedFrame?.faceRect).isEqualTo(faceRect)
-    assertThat(receivedFrame?.previewSize).isEqualTo(Size(100f, 200f))
+    val frame = checkNotNull(receivedFrame)
+    assertThat(frame.imageFaceRect).isEqualTo(imageFaceRect)
+    assertThat(frame.faceRect).isEqualTo(faceRect)
+    assertThat(frame.previewSize).isEqualTo(Size(100f, 200f))
+    assertThat(frame.cameraFrame.focusState).isEqualTo(CameraFocusState.Focused)
   }
 
   @Test
@@ -543,11 +547,50 @@ class FacePreviewStateTest {
       executor.shutdownNow()
     }
   }
+
+  @Test
+  fun defaultStability_requireFocusedTrue_keepsDetectingUntilFocusedFrameArrives() {
+    val clock = TestMonotonicClock()
+    val stability = DefaultFacePreviewStability(
+      timeSourceMillis = clock::now,
+      sizeRatio = 0.3f,
+      requiredStableDurationMillis = 300L,
+      requireFocused = true,
+    )
+    val state = FacePreviewState(stability)
+    state.updatePreviewSize(IntSize(100, 100))
+    val faceRect = Rect(30f, 30f, 70f, 70f)
+
+    state.processFrame(faceRect = faceRect, focusState = CameraFocusState.Inactive)
+    clock.advanceBy(300L)
+    val inactiveResult = state.processFrame(faceRect = faceRect, focusState = CameraFocusState.Inactive)
+
+    assertThat(inactiveResult?.isStable).isFalse()
+    assertThat(state.isStable.value).isFalse()
+    assertThat(state.shouldDetectFace).isTrue()
+    assertThat(state.faceRect.value).isEqualTo(faceRect)
+    assertThat(stability.isStill.value).isTrue()
+    assertThat(stability.currentFramingStatus.value).isEqualTo(FacePreviewFramingStatus.FaceSuitable)
+
+    clock.advanceBy(16L)
+    assertThat(state.processFrame(faceRect = faceRect, focusState = CameraFocusState.Scanning)?.isStable).isFalse()
+    clock.advanceBy(16L)
+    assertThat(state.processFrame(faceRect = faceRect, focusState = CameraFocusState.Unfocused)?.isStable).isFalse()
+
+    clock.advanceBy(16L)
+    val focusedResult = state.processFrame(faceRect = faceRect, focusState = CameraFocusState.Focused)
+
+    assertThat(focusedResult?.isStable).isTrue()
+    assertThat(state.isStable.value).isTrue()
+    assertThat(state.shouldDetectFace).isFalse()
+    assertThat(state.faceRect.value).isEqualTo(Rect.Zero)
+  }
 }
 
 private fun FacePreviewState.processFrame(
   faceRect: Rect,
   imageFaceRect: Rect = faceRect,
+  focusState: CameraFocusState = CameraFocusState.Inactive,
   transformToken: CameraFrameTransformToken? = null,
   publish: Boolean = true,
 ): FacePreviewAnalysisResult? {
@@ -555,7 +598,7 @@ private fun FacePreviewState.processFrame(
     val evaluation = evaluateStability(
       generation = generation,
       transformToken = transformToken,
-      frame = syntheticFrame(faceRect, previewSize, imageFaceRect),
+      frame = syntheticFrame(faceRect, previewSize, imageFaceRect, focusState),
     ) ?: return@withAnalysisSession null
     val result = completeFrameAnalysis(evaluation) ?: return@withAnalysisSession null
     if (publish) check(publishAnalysisResult(result))

@@ -2,6 +2,7 @@ package com.sd.lib.compose.facepreview
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import com.sd.lib.compose.camera.CameraFocusState
 import com.sd.lib.compose.camera.CameraFrame
 import com.sd.lib.compose.camera.CameraFrameTransformToken
 
@@ -27,17 +28,31 @@ internal fun syntheticFrame(
   faceRect: Rect,
   previewSize: Size,
   imageFaceRect: Rect = faceRect,
+  focusState: CameraFocusState = CameraFocusState.Inactive,
 ): FacePreviewAnalysisFrame {
-  return object : FacePreviewAnalysisFrame {
-    override val cameraFrame: CameraFrame
-      get() {
-        error("Synthetic frame does not contain a CameraFrame.")
-      }
-    override val rotationDegrees = 0
-    override val imageFaceRect = imageFaceRect
-    override val faceRect = faceRect
-    override val previewSize = previewSize
-  }
+  val previewFrame = newPreviewFrame(focusState)
+  return CameraFacePreviewAnalysisFrame(
+    cameraFrame = previewFrame,
+    rotationDegrees = previewFrame.rotationDegrees,
+    imageFaceRect = imageFaceRect,
+    faceRect = faceRect,
+    previewSize = previewSize,
+  )
+}
+
+private fun newPreviewFrame(focusState: CameraFocusState): CameraFrame.Preview {
+  val identityClass = Class.forName("com.sd.lib.compose.camera.CameraFrameTransformIdentity")
+  val constructor = CameraFrame.Preview::class.java
+    .getDeclaredConstructor(
+      ByteArray::class.java,
+      Int::class.javaPrimitiveType,
+      Int::class.javaPrimitiveType,
+      Int::class.javaPrimitiveType,
+      identityClass,
+      CameraFocusState::class.java,
+    )
+    .apply { isAccessible = true }
+  return constructor.newInstance(ByteArray(0), 0, 0, 0, null, focusState)
 }
 
 internal fun newTransformToken(): CameraFrameTransformToken {

@@ -3,6 +3,7 @@ package com.sd.lib.compose.facepreview
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import com.google.common.truth.Truth.assertThat
+import com.sd.lib.compose.camera.CameraFocusState
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -363,6 +364,88 @@ class DefaultFacePreviewStabilityTest {
     clock.advanceBy(500L)
     assertThat(stability.onFrame(rect, previewSize)).isTrue()
   }
+
+  @Test
+  fun stability_defaultRequireFocusedIsFalse_ignoresFocusState() {
+    val previewSize = Size(100f, 100f)
+    val suitableRect = Rect(30f, 30f, 70f, 70f)
+
+    assertThat(DefaultFacePreviewStability().requireFocused).isFalse()
+    assertThat(createStability().onFrame(suitableRect, previewSize, CameraFocusState.Inactive)).isTrue()
+    assertThat(createStability().onFrame(suitableRect, previewSize, CameraFocusState.Scanning)).isTrue()
+    assertThat(createStability().onFrame(suitableRect, previewSize, CameraFocusState.Unfocused)).isTrue()
+    assertThat(createStability().onFrame(suitableRect, previewSize, CameraFocusState.Focused)).isTrue()
+  }
+
+  @Test
+  fun stability_requireFocusedTrue_accumulatesStillAndFramingThenReturnsStableWhenFocused() {
+    val clock = TestMonotonicClock()
+    val stability = createStability(
+      requiredStableDurationMillis = 300L,
+      monotonicTimeMillis = clock::now,
+      sizeRatio = 0.3f,
+      requireFocused = true,
+    )
+    val previewSize = Size(100f, 100f)
+    val smallRect = Rect(40f, 40f, 60f, 60f)
+    val suitableRect = Rect(30f, 30f, 70f, 70f)
+
+    assertThat(stability.onFrame(smallRect, previewSize, CameraFocusState.Inactive)).isFalse()
+    clock.advanceBy(300L)
+    assertThat(stability.onFrame(smallRect, previewSize, CameraFocusState.Inactive)).isFalse()
+    assertThat(stability.isStill.value).isTrue()
+    assertThat(stability.currentFramingStatus.value).isEqualTo(FacePreviewFramingStatus.FaceTooSmall)
+
+    assertThat(stability.onFrame(suitableRect, previewSize, CameraFocusState.Inactive)).isFalse()
+    assertThat(stability.isStill.value).isFalse()
+    clock.advanceBy(300L)
+    assertThat(stability.onFrame(suitableRect, previewSize, CameraFocusState.Inactive)).isFalse()
+    assertThat(stability.isStill.value).isTrue()
+    assertThat(stability.currentFramingStatus.value).isEqualTo(FacePreviewFramingStatus.FaceSuitable)
+
+    clock.advanceBy(16L)
+    assertThat(stability.onFrame(suitableRect, previewSize, CameraFocusState.Scanning)).isFalse()
+    clock.advanceBy(16L)
+    assertThat(stability.onFrame(suitableRect, previewSize, CameraFocusState.Focused)).isTrue()
+  }
+
+  @Test
+  fun stability_requireFocusedTrue_onlyFocusedStateReturnsStable() {
+    val previewSize = Size(100f, 100f)
+    val suitableRect = Rect(30f, 30f, 70f, 70f)
+
+    assertThat(createStability(requireFocused = true).onFrame(suitableRect, previewSize, CameraFocusState.Focused)).isTrue()
+    assertThat(createStability(requireFocused = true).onFrame(suitableRect, previewSize, CameraFocusState.Inactive)).isFalse()
+    assertThat(createStability(requireFocused = true).onFrame(suitableRect, previewSize, CameraFocusState.Scanning)).isFalse()
+    assertThat(createStability(requireFocused = true).onFrame(suitableRect, previewSize, CameraFocusState.Unfocused)).isFalse()
+  }
+
+  @Test
+  fun stability_requireFocusedTrue_movementBeforeFocusCompletesRequiresFullStillDurationAgain() {
+    val clock = TestMonotonicClock()
+    val stability = createStability(
+      requiredStableDurationMillis = 300L,
+      monotonicTimeMillis = clock::now,
+      requireFocused = true,
+    )
+    val previewSize = Size(100f, 100f)
+    val initialRect = Rect(20f, 30f, 60f, 70f)
+    val movedRect = Rect(35f, 30f, 75f, 70f)
+
+    assertThat(stability.onFrame(initialRect, previewSize, CameraFocusState.Inactive)).isFalse()
+    clock.advanceBy(300L)
+    assertThat(stability.onFrame(initialRect, previewSize, CameraFocusState.Inactive)).isFalse()
+    assertThat(stability.isStill.value).isTrue()
+
+    clock.advanceBy(50L)
+    assertThat(stability.onFrame(movedRect, previewSize, CameraFocusState.Focused)).isFalse()
+    assertThat(stability.isStill.value).isFalse()
+
+    clock.advanceBy(299L)
+    assertThat(stability.onFrame(movedRect, previewSize, CameraFocusState.Focused)).isFalse()
+    clock.advanceBy(1L)
+    assertThat(stability.onFrame(movedRect, previewSize, CameraFocusState.Focused)).isTrue()
+  }
 }
 
 private fun createStability(
@@ -371,6 +454,7 @@ private fun createStability(
   sizeRatio: Float = 0.3f,
   horizontalMarginRatio: Float = 0f,
   verticalMarginRatio: Float = 0f,
+  requireFocused: Boolean = false,
 ): DefaultFacePreviewStability {
   return DefaultFacePreviewStability(
     timeSourceMillis = monotonicTimeMillis,
@@ -380,12 +464,20 @@ private fun createStability(
     maxSizeChangeRatio = 0.1f,
     horizontalMarginRatio = horizontalMarginRatio,
     verticalMarginRatio = verticalMarginRatio,
+    requireFocused = requireFocused,
   )
 }
 
 private fun FacePreviewStability.onFrame(
   faceRect: Rect,
   previewSize: Size,
+  focusState: CameraFocusState = CameraFocusState.Inactive,
 ): Boolean {
-  return onFrame(syntheticFrame(faceRect = faceRect, previewSize = previewSize))
+  return onFrame(
+    syntheticFrame(
+      faceRect = faceRect,
+      previewSize = previewSize,
+      focusState = focusState,
+    ),
+  )
 }

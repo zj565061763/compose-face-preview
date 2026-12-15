@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.sd.demo.compose.facepreview.theme.AppTheme
 import com.sd.lib.compose.camera.rememberCameraDevicesState
+import com.sd.lib.compose.camera.rememberCameraPreviewState
 import com.sd.lib.compose.facepreview.DefaultFacePreviewStability
 import com.sd.lib.compose.facepreview.FacePreviewFrame
 import com.sd.lib.compose.facepreview.FacePreviewFrameSource
@@ -100,11 +101,13 @@ private fun CameraContent(
   modifier: Modifier = Modifier,
   faceDetector: FaceDetector,
 ) {
-  val stability = remember { DefaultFacePreviewStability(sizeRatio = 0.3f) }
+  val stability = remember { DefaultFacePreviewStability(sizeRatio = 0.3f, requireFocused = true) }
   val state = rememberFacePreviewState(stability)
+  val cameraState = rememberCameraPreviewState()
   val devicesState = rememberCameraDevicesState()
   val devices by devicesState.devices
   val devicesLoading by devicesState.isLoading
+  val focusState by cameraState.focusState
   val framingStatus by stability.currentFramingStatus
   val failure by state.failure
   var selectedCameraId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -139,6 +142,7 @@ private fun CameraContent(
         FacePreviewView(
           modifier = Modifier.fillMaxSize(),
           state = state,
+          cameraState = cameraState,
           devicesState = devicesState,
           faceDetector = faceDetector,
           cameraId = selectedCamera.cameraId,
@@ -172,7 +176,7 @@ private fun CameraContent(
     }
 
     selectedCamera?.also { camera ->
-      Text(text = "cameraId=${camera.cameraId}, lens=${camera.lens ?: "Unknown"}")
+      Text(text = "cameraId=${camera.cameraId}, lens=${camera.lens ?: "Unknown"}, focus=$focusState")
     }
 
     Button(
