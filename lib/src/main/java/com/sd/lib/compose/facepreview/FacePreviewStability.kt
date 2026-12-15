@@ -137,10 +137,8 @@ class DefaultFacePreviewStability internal constructor(
       publishSnapshot(snapshot)
     }
 
-    val focusState = frame.cameraFrame.focusState
     val isFocusSatisfied = !requireFocused ||
-      focusState == CameraFocusState.Focused ||
-      focusState == CameraFocusState.Unsupported
+      frame.cameraFrame.focusState.let { it == CameraFocusState.Focused || it == CameraFocusState.Unsupported }
 
     return calculatedIsStill &&
       calculatedFramingStatus == FacePreviewFramingStatus.FaceSuitable &&
