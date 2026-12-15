@@ -139,7 +139,7 @@ class DefaultFacePreviewStabilityTest {
     )
 
     small.onFrame(Rect(45.5f, 45.5f, 54.5f, 54.5f), previewSize)
-    large.onFrame(Rect(10f, 20f, 90f, 80f), previewSize)
+    large.onFrame(Rect(9f, 20f, 90f, 80f), previewSize)
     closeToEdge.onFrame(Rect(5f, 30f, 45f, 70f), previewSize)
     val firstSuitableResult = suitable.onFrame(Rect(30f, 30f, 70f, 70f), previewSize)
 
@@ -270,41 +270,42 @@ class DefaultFacePreviewStabilityTest {
   }
 
   @Test
-  fun stability_defaultMargins_requireMoreThanOnePercentOnEverySide() {
+  fun stability_defaultMargins_requireAtLeastOnePercentOnEverySide() {
     val stability = DefaultFacePreviewStability(
       sizeRatio = 0f,
       requiredStableDurationMillis = 0L,
     )
     val previewSize = Size(100f, 100f)
 
-    assertThat(stability.onFrame(Rect(1f, 2f, 98f, 98f), previewSize)).isFalse()
-    assertThat(stability.onFrame(Rect(2f, 2f, 98f, 98f), previewSize)).isTrue()
+    assertThat(stability.onFrame(Rect(0.9f, 1f, 99f, 99f), previewSize)).isFalse()
+    assertThat(stability.onFrame(Rect(1f, 1f, 99f, 99f), previewSize)).isTrue()
   }
 
   @Test
-  fun stability_horizontalMargin_requiresBothSidesAboveThreshold() {
+  fun stability_horizontalMargin_requiresBothSidesAtLeastThreshold() {
     val stability = createStability(
       sizeRatio = 0f,
       horizontalMarginRatio = 0.1f,
     )
     val previewSize = Size(100f, 100f)
 
-    assertThat(stability.onFrame(Rect(10f, 20f, 89f, 80f), previewSize)).isFalse()
-    assertThat(stability.onFrame(Rect(11f, 20f, 90f, 80f), previewSize)).isFalse()
-    assertThat(stability.onFrame(Rect(11f, 20f, 89f, 80f), previewSize)).isTrue()
+    assertThat(stability.onFrame(Rect(9.9f, 20f, 90f, 80f), previewSize)).isFalse()
+    assertThat(stability.onFrame(Rect(10f, 20f, 90.1f, 80f), previewSize)).isFalse()
+    assertThat(stability.onFrame(Rect(10f, 20f, 90f, 80f), previewSize)).isTrue()
+    assertThat(createStability(sizeRatio = 0f, horizontalMarginRatio = 0.05f).onFrame(Rect(5f, 20f, 95f, 80f), previewSize)).isTrue()
   }
 
   @Test
-  fun stability_verticalMargin_requiresBothSidesAboveThreshold() {
+  fun stability_verticalMargin_requiresBothSidesAtLeastThreshold() {
     val stability = createStability(
       sizeRatio = 0f,
       verticalMarginRatio = 0.1f,
     )
     val previewSize = Size(100f, 100f)
 
-    assertThat(stability.onFrame(Rect(20f, 10f, 80f, 89f), previewSize)).isFalse()
-    assertThat(stability.onFrame(Rect(20f, 11f, 80f, 90f), previewSize)).isFalse()
-    assertThat(stability.onFrame(Rect(20f, 11f, 80f, 89f), previewSize)).isTrue()
+    assertThat(stability.onFrame(Rect(20f, 9.9f, 80f, 90f), previewSize)).isFalse()
+    assertThat(stability.onFrame(Rect(20f, 10f, 80f, 90.1f), previewSize)).isFalse()
+    assertThat(stability.onFrame(Rect(20f, 10f, 80f, 90f), previewSize)).isTrue()
   }
 
   @Test

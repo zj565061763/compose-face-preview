@@ -42,9 +42,9 @@ enum class FacePreviewFramingStatus {
 class DefaultFacePreviewStability internal constructor(
   /** 人脸框宽高占预览宽高比例中较大值的最小阈值 */
   val sizeRatio: Float = DEFAULT_SIZE_RATIO,
-  /** 人脸框左、右边距占预览宽度的最小比例（需严格大于该值） */
+  /** 人脸框左、右边距占预览宽度的最小比例 */
   val horizontalMarginRatio: Float = DEFAULT_HORIZONTAL_MARGIN_RATIO,
-  /** 人脸框上、下边距占预览高度的最小比例（需严格大于该值） */
+  /** 人脸框上、下边距占预览高度的最小比例 */
   val verticalMarginRatio: Float = DEFAULT_VERTICAL_MARGIN_RATIO,
   requiredStableDurationMillis: Long = DEFAULT_REQUIRED_STABLE_DURATION_MILLIS,
   maxCenterMovementRatio: Float = DEFAULT_MAX_CENTER_MOVEMENT_RATIO,
@@ -171,25 +171,23 @@ class DefaultFacePreviewStability internal constructor(
     }
   }
 
-  /** 按过小、过大、靠边、合适的优先级计算取景状态 */
+  /** 按过小、四边达标、过大、靠边的顺序计算取景状态 */
   private fun calculateStatus(
     sizeRatio: Size,
     marginRatio: Rect,
   ): FacePreviewFramingStatus {
     if (sizeRatio.maxDimension < this.sizeRatio) return FacePreviewFramingStatus.FaceTooSmall
 
-    val maximumWidthRatio = 1f - horizontalMarginRatio * 2f
-    val maximumHeightRatio = 1f - verticalMarginRatio * 2f
-    if (sizeRatio.width >= maximumWidthRatio || sizeRatio.height >= maximumHeightRatio) {
-      return FacePreviewFramingStatus.FaceTooLarge
-    }
-
     val hasRequiredEdgeMargins = marginRatio.hasRequiredEdgeMargins(
       horizontalMarginRatio = horizontalMarginRatio,
       verticalMarginRatio = verticalMarginRatio,
     )
-    return if (hasRequiredEdgeMargins) {
-      FacePreviewFramingStatus.FaceSuitable
+    if (hasRequiredEdgeMargins) return FacePreviewFramingStatus.FaceSuitable
+
+    val maximumWidthRatio = 1f - horizontalMarginRatio * 2f
+    val maximumHeightRatio = 1f - verticalMarginRatio * 2f
+    return if (sizeRatio.width > maximumWidthRatio || sizeRatio.height > maximumHeightRatio) {
+      FacePreviewFramingStatus.FaceTooLarge
     } else {
       FacePreviewFramingStatus.FaceTooCloseToEdge
     }
@@ -323,15 +321,15 @@ internal fun calculateMarginRatio(
   return Rect(leftRatio, topRatio, rightRatio, bottomRatio)
 }
 
-/** 判断四边边距比例是否均严格大于对应方向的最小阈值 */
+/** 判断四边边距比例是否均达到对应方向的最小阈值 */
 internal fun Rect.hasRequiredEdgeMargins(
   horizontalMarginRatio: Float,
   verticalMarginRatio: Float,
 ): Boolean {
-  return left > horizontalMarginRatio &&
-    right > horizontalMarginRatio &&
-    top > verticalMarginRatio &&
-    bottom > verticalMarginRatio
+  return left >= horizontalMarginRatio &&
+    right >= horizontalMarginRatio &&
+    top >= verticalMarginRatio &&
+    bottom >= verticalMarginRatio
 }
 
 private fun monotonicTimeMillis(): Long {

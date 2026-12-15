@@ -71,6 +71,21 @@ class FaceStabilityTrackerTest {
     clock.advanceBy(500L)
     assertThat(tracker.update(Rect(1f, 1f, 101f, 101f))).isTrue()
   }
+
+  @Test
+  fun update_movementAndSizeChangeAtExactThreshold_staysStable() {
+    val clock = TestMonotonicClock()
+    val tracker = createTracker(
+      requiredStableDurationMillis = 500L,
+      monotonicTimeMillis = clock::now,
+    )
+
+    assertThat(tracker.update(Rect(0f, 0f, 100f, 100f))).isFalse()
+    clock.advanceBy(250L)
+    assertThat(tracker.update(Rect(10f, 10f, 110f, 110f))).isFalse()
+    clock.advanceBy(250L)
+    assertThat(tracker.update(Rect(-5f, -5f, 105f, 105f))).isTrue()
+  }
 }
 
 private fun createTracker(
