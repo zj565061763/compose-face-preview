@@ -372,6 +372,7 @@ class DefaultFacePreviewStabilityTest {
 
     assertThat(DefaultFacePreviewStability().requireFocused).isFalse()
     assertThat(createStability().onFrame(suitableRect, previewSize, CameraFocusState.Inactive)).isTrue()
+    assertThat(createStability().onFrame(suitableRect, previewSize, CameraFocusState.Unsupported)).isTrue()
     assertThat(createStability().onFrame(suitableRect, previewSize, CameraFocusState.Scanning)).isTrue()
     assertThat(createStability().onFrame(suitableRect, previewSize, CameraFocusState.Unfocused)).isTrue()
     assertThat(createStability().onFrame(suitableRect, previewSize, CameraFocusState.Focused)).isTrue()
@@ -410,14 +411,40 @@ class DefaultFacePreviewStabilityTest {
   }
 
   @Test
-  fun stability_requireFocusedTrue_onlyFocusedStateReturnsStable() {
+  fun stability_requireFocusedTrue_allowsFocusedAndUnsupportedOnly() {
     val previewSize = Size(100f, 100f)
     val suitableRect = Rect(30f, 30f, 70f, 70f)
 
     assertThat(createStability(requireFocused = true).onFrame(suitableRect, previewSize, CameraFocusState.Focused)).isTrue()
+    assertThat(createStability(requireFocused = true).onFrame(suitableRect, previewSize, CameraFocusState.Unsupported)).isTrue()
     assertThat(createStability(requireFocused = true).onFrame(suitableRect, previewSize, CameraFocusState.Inactive)).isFalse()
     assertThat(createStability(requireFocused = true).onFrame(suitableRect, previewSize, CameraFocusState.Scanning)).isFalse()
     assertThat(createStability(requireFocused = true).onFrame(suitableRect, previewSize, CameraFocusState.Unfocused)).isFalse()
+  }
+
+  @Test
+  fun stability_requireFocusedTrue_unsupportedStillRequiresDurationAndSuitableFraming() {
+    val clock = TestMonotonicClock()
+    val stability = createStability(
+      requiredStableDurationMillis = 300L,
+      monotonicTimeMillis = clock::now,
+      sizeRatio = 0.3f,
+      requireFocused = true,
+    )
+    val previewSize = Size(100f, 100f)
+    val smallRect = Rect(40f, 40f, 60f, 60f)
+    val suitableRect = Rect(30f, 30f, 70f, 70f)
+
+    assertThat(stability.onFrame(smallRect, previewSize, CameraFocusState.Unsupported)).isFalse()
+    clock.advanceBy(300L)
+    assertThat(stability.onFrame(smallRect, previewSize, CameraFocusState.Unsupported)).isFalse()
+    assertThat(stability.currentFramingStatus.value).isEqualTo(FacePreviewFramingStatus.FaceTooSmall)
+
+    assertThat(stability.onFrame(suitableRect, previewSize, CameraFocusState.Unsupported)).isFalse()
+    clock.advanceBy(299L)
+    assertThat(stability.onFrame(suitableRect, previewSize, CameraFocusState.Unsupported)).isFalse()
+    clock.advanceBy(1L)
+    assertThat(stability.onFrame(suitableRect, previewSize, CameraFocusState.Unsupported)).isTrue()
   }
 
   @Test

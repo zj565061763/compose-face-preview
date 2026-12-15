@@ -63,7 +63,7 @@ class DefaultFacePreviewStability internal constructor(
    * @param requiredStableDurationMillis 判定人脸静止所需的持续时长（毫秒），默认 `300L`
    * @param maxCenterMovementRatio 相对静止锚点框宽高允许的中心点最大偏移比例，默认 `0.1f`
    * @param maxSizeChangeRatio 相对静止锚点框宽高允许的尺寸最大变化比例，默认 `0.1f`
-   * @param requireFocused 判定稳定时是否要求相机处于 [CameraFocusState.Focused] 状态，默认 `false`
+   * @param requireFocused 判定稳定时是否要求相机已合焦（[CameraFocusState.Focused]，不支持对焦的 [CameraFocusState.Unsupported] 直接放行），默认 `false`
    */
   constructor(
     sizeRatio: Float = DEFAULT_SIZE_RATIO,
@@ -137,8 +137,11 @@ class DefaultFacePreviewStability internal constructor(
       publishSnapshot(snapshot)
     }
 
+    val focusState = frame.cameraFrame.focusState
     val isFocusSatisfied = !requireFocused ||
-      frame.cameraFrame.focusState == CameraFocusState.Focused
+      focusState == CameraFocusState.Focused ||
+      focusState == CameraFocusState.Unsupported
+
     return calculatedIsStill &&
       calculatedFramingStatus == FacePreviewFramingStatus.FaceSuitable &&
       isFocusSatisfied

@@ -585,6 +585,29 @@ class FacePreviewStateTest {
     assertThat(state.shouldDetectFace).isFalse()
     assertThat(state.faceRect.value).isEqualTo(Rect.Zero)
   }
+
+  @Test
+  fun defaultStability_requireFocusedTrue_unsupportedCameraBecomesStableWithoutFocusWait() {
+    val clock = TestMonotonicClock()
+    val stability = DefaultFacePreviewStability(
+      timeSourceMillis = clock::now,
+      sizeRatio = 0.3f,
+      requiredStableDurationMillis = 300L,
+      requireFocused = true,
+    )
+    val state = FacePreviewState(stability)
+    state.updatePreviewSize(IntSize(100, 100))
+    val faceRect = Rect(30f, 30f, 70f, 70f)
+
+    assertThat(state.processFrame(faceRect = faceRect, focusState = CameraFocusState.Unsupported)?.isStable).isFalse()
+    clock.advanceBy(300L)
+    val result = state.processFrame(faceRect = faceRect, focusState = CameraFocusState.Unsupported)
+
+    assertThat(result?.isStable).isTrue()
+    assertThat(state.isStable.value).isTrue()
+    assertThat(state.shouldDetectFace).isFalse()
+    assertThat(state.faceRect.value).isEqualTo(Rect.Zero)
+  }
 }
 
 private fun FacePreviewState.processFrame(
