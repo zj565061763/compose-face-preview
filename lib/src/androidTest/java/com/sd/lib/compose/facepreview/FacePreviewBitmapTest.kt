@@ -185,7 +185,7 @@ class FacePreviewBitmapTest {
   }
 
   @Test
-  fun createFacePreviewBitmap_identityCrop_preservesPixels() {
+  fun createFacePreviewFrame_identityCrop_preservesFaceImagePixels() {
     val source = bitmap(
       width = 3,
       colors = intArrayOf(
@@ -194,13 +194,15 @@ class FacePreviewBitmapTest {
       ),
     )
 
-    val result = source.createFacePreviewBitmap(
+    val frame = source.createFacePreviewFrame(
       faceRect = RectF(1f, 0f, 3f, 2f),
       previewMatrix = Matrix(),
       isMirrored = false,
+      faceImageExpansionRatio = 0f,
     )
 
-    checkNotNull(result)
+    checkNotNull(frame)
+    val result = frame.faceImage
     try {
       assertThat(result).isNotSameInstanceAs(source)
       assertThat(result.width).isEqualTo(2)
@@ -210,33 +212,37 @@ class FacePreviewBitmapTest {
         Color.MAGENTA, Color.YELLOW,
       ).inOrder()
     } finally {
-      result.recycle()
+      frame.recycle()
       source.recycle()
     }
   }
 
   @Test
-  fun createFacePreviewBitmap_fullIdentity_returnsOwnedCopy() {
+  fun createFacePreviewFrame_unownedFullIdentity_returnsOwnedCopies() {
     val source = bitmap(width = 2, colors = intArrayOf(Color.RED, Color.BLUE))
 
-    val result = source.createFacePreviewBitmap(
+    val frame = source.createFacePreviewFrame(
       faceRect = RectF(0f, 0f, 2f, 1f),
       previewMatrix = Matrix(),
       isMirrored = false,
+      faceImageExpansionRatio = 0f,
     )
 
-    checkNotNull(result)
+    checkNotNull(frame)
     try {
-      assertThat(result).isNotSameInstanceAs(source)
-      assertThat(result.pixels()).asList().containsExactly(Color.RED, Color.BLUE).inOrder()
+      assertThat(frame.image).isNotSameInstanceAs(source)
+      assertThat(frame.faceImage).isNotSameInstanceAs(source)
+      assertThat(frame.faceImage).isNotSameInstanceAs(frame.image)
+      assertThat(frame.image.pixels()).asList().containsExactly(Color.RED, Color.BLUE).inOrder()
+      assertThat(frame.faceImage.pixels()).asList().containsExactly(Color.RED, Color.BLUE).inOrder()
     } finally {
-      result.recycle()
+      frame.recycle()
       source.recycle()
     }
   }
 
   @Test
-  fun createFacePreviewBitmap_scaledTranslatedQuarterTurn_keepsOnlyRotation() {
+  fun createFacePreviewFrame_scaledTranslatedQuarterTurn_keepsOnlyRotation() {
     val source = bitmap(
       width = 2,
       colors = intArrayOf(
@@ -255,13 +261,15 @@ class FacePreviewBitmapTest {
       )
     }
 
-    val result = source.createFacePreviewBitmap(
+    val frame = source.createFacePreviewFrame(
       faceRect = RectF(0f, 0f, 2f, 3f),
       previewMatrix = previewMatrix,
       isMirrored = false,
+      faceImageExpansionRatio = 0f,
     )
 
-    checkNotNull(result)
+    checkNotNull(frame)
+    val result = frame.faceImage
     try {
       assertThat(result.width).isEqualTo(3)
       assertThat(result.height).isEqualTo(2)
@@ -270,13 +278,13 @@ class FacePreviewBitmapTest {
         Color.YELLOW, Color.CYAN, Color.GREEN,
       ).inOrder()
     } finally {
-      result.recycle()
+      frame.recycle()
       source.recycle()
     }
   }
 
   @Test
-  fun createFacePreviewBitmap_scaledTranslatedMirror_keepsOnlyMirror() {
+  fun createFacePreviewFrame_scaledTranslatedMirror_keepsOnlyMirror() {
     val source = bitmap(
       width = 3,
       colors = intArrayOf(Color.RED, Color.GREEN, Color.BLUE),
@@ -291,25 +299,27 @@ class FacePreviewBitmapTest {
       )
     }
 
-    val result = source.createFacePreviewBitmap(
+    val frame = source.createFacePreviewFrame(
       faceRect = RectF(0f, 0f, 3f, 1f),
       previewMatrix = previewMatrix,
       isMirrored = true,
+      faceImageExpansionRatio = 0f,
     )
 
-    checkNotNull(result)
+    checkNotNull(frame)
+    val result = frame.faceImage
     try {
       assertThat(result.pixels()).asList().containsExactly(
         Color.BLUE, Color.GREEN, Color.RED,
       ).inOrder()
     } finally {
-      result.recycle()
+      frame.recycle()
       source.recycle()
     }
   }
 
   @Test
-  fun createFacePreviewBitmap_quarterTurnMirror_keepsCombinedOrientation() {
+  fun createFacePreviewFrame_quarterTurnMirror_keepsCombinedOrientation() {
     val source = bitmap(
       width = 2,
       colors = intArrayOf(
@@ -328,13 +338,15 @@ class FacePreviewBitmapTest {
       )
     }
 
-    val result = source.createFacePreviewBitmap(
+    val frame = source.createFacePreviewFrame(
       faceRect = RectF(0f, 0f, 2f, 3f),
       previewMatrix = previewMatrix,
       isMirrored = true,
+      faceImageExpansionRatio = 0f,
     )
 
-    checkNotNull(result)
+    checkNotNull(frame)
+    val result = frame.faceImage
     try {
       assertThat(result.width).isEqualTo(3)
       assertThat(result.height).isEqualTo(2)
@@ -343,13 +355,13 @@ class FacePreviewBitmapTest {
         Color.GREEN, Color.CYAN, Color.YELLOW,
       ).inOrder()
     } finally {
-      result.recycle()
+      frame.recycle()
       source.recycle()
     }
   }
 
   @Test
-  fun createFacePreviewBitmap_quarterTurnMirrorDisabled_keepsOnlyRotation() {
+  fun createFacePreviewFrame_quarterTurnMirrorDisabled_keepsOnlyRotation() {
     val source = bitmap(
       width = 2,
       colors = intArrayOf(
@@ -368,13 +380,15 @@ class FacePreviewBitmapTest {
       )
     }
 
-    val result = source.createFacePreviewBitmap(
+    val frame = source.createFacePreviewFrame(
       faceRect = RectF(0f, 0f, 2f, 3f),
       previewMatrix = previewMatrix,
       isMirrored = false,
+      faceImageExpansionRatio = 0f,
     )
 
-    checkNotNull(result)
+    checkNotNull(frame)
+    val result = frame.faceImage
     try {
       assertThat(result.width).isEqualTo(3)
       assertThat(result.height).isEqualTo(2)
@@ -383,7 +397,7 @@ class FacePreviewBitmapTest {
         Color.YELLOW, Color.CYAN, Color.GREEN,
       ).inOrder()
     } finally {
-      result.recycle()
+      frame.recycle()
       source.recycle()
     }
   }

@@ -98,23 +98,6 @@ internal fun Bitmap.createFacePreviewFrame(
   )
 }
 
-/** 按预览方向矩阵裁剪并旋转指定区域图片 */
-internal fun Bitmap.createFacePreviewBitmap(
-  faceRect: RectF,
-  previewMatrix: Matrix,
-  isMirrored: Boolean,
-): Bitmap? {
-  val orientationMatrix = createPreviewOrientationMatrix(
-    matrix = previewMatrix,
-    isMirrored = isMirrored,
-  ) ?: return null
-  return cropAndOrientBitmap(
-    cropBounds = faceRect,
-    orientationMatrix = orientationMatrix,
-    ownsSourceBitmap = false,
-  )
-}
-
 /** 校验人脸裁剪扩张比例为有限非负数 */
 internal fun requireValidFaceImageExpansionRatio(ratio: Float) {
   require(ratio.isFinite() && ratio >= 0f) { "faceImageExpansionRatio must be finite and non-negative." }
